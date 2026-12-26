@@ -20,6 +20,8 @@ webrtc-vad = "0.4.0"
 subparse = "0.7.0"
 
 anyhow = "1.0.105"
+# The charset detector that subparse uses.
+chardet = "0.2.4"
 clap = "4.6.10"
 encoding_rs = "0.8.44"
 # Only used to adapt subparse's legacy error chain.

@@ -75,3 +75,23 @@ fn output_matches_the_rename_baseline() {
         );
     }
 }
+
+const TWO_CUE_REFERENCE: &str = "1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:00:03,000 --> 00:00:04,000\nB\n\n";
+
+#[test]
+fn keeps_a_lone_accented_letter_in_a_utf8_file() {
+    let scratch = Scratch::new("utf8");
+    let reference = scratch.file("reference.srt", TWO_CUE_REFERENCE);
+    let srt = TWO_CUE_REFERENCE.replace("\nB\n", "\n\u{e9}\n");
+    let ass = "[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,A\nDialogue: 0,0:00:03.00,0:00:04.00,Default,\u{e9}\n";
+
+    for (name, content) in [("in.srt", srt.as_str()), ("in.ass", ass)] {
+        let input = scratch.file(name, content);
+        let output_path = scratch.path(&name.replace("in", "out"));
+
+        let output = rustcue(&[&reference, &input, &output_path], &["--no-split", "-g"]);
+
+        assert_success(&output);
+        assert_eq!(fs::read_to_string(&output_path).unwrap(), content, "{name}");
+    }
+}

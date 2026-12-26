@@ -11,10 +11,11 @@ use std::result::Result;
 use errors::*;
 
 pub mod errors;
+mod text_decoding;
 pub mod video_decoder;
 
 use subparse::timetypes::*;
-use subparse::{SubtitleFile, get_subtitle_format_err, parse_bytes};
+use subparse::{SubtitleFile, SubtitleFormat, get_subtitle_format_err, parse_bytes, parse_str};
 
 pub const PKG_VERSION: Option<&'static str> = option_env!("CARGO_PKG_VERSION");
 pub const PKG_NAME: Option<&'static str> = option_env!("CARGO_PKG_NAME");
@@ -220,11 +221,16 @@ impl SubtitleFileHandler {
             InputSubtitleErrorKind::UnknownSubtitleFormat(file_path.to_path_buf()).with_source(subparse_error(source))
         })?;
 
-        let parsed_subtitle_data: SubtitleFile =
-            parse_bytes(file_format, &sub_data, sub_encoding, sub_fps).map_err(|source| {
-                InputSubtitleErrorKind::ParsingSubtitleFailed(file_path.to_path_buf())
-                    .with_source(subparse_error(source))
-            })?;
+        let parse_result = match file_format {
+            SubtitleFormat::SubRip | SubtitleFormat::SubStationAlpha => {
+                text_decoding::decode(&sub_data, sub_encoding)
+                    .and_then(|content| parse_str(file_format, &content, sub_fps))
+            }
+            _ => parse_bytes(file_format, &sub_data, sub_encoding, sub_fps),
+        };
+        let parsed_subtitle_data: SubtitleFile = parse_result.map_err(|source| {
+            InputSubtitleErrorKind::ParsingSubtitleFailed(file_path.to_path_buf()).with_source(subparse_error(source))
+        })?;
 
         let subparse_timespans: Vec<subparse::timetypes::TimeSpan> = parsed_subtitle_data
             .get_subtitle_entries()
