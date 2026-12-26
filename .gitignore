@@ -1,6 +1,8 @@
 target
 .*
+!/.gitattributes
 !.gitignore
+!/.github/
 *.ass
 *.srt
 *.svg
@@ -8,4 +10,7 @@ data
 *.rs.bk
 videos.list
 generated-data
-test_data
+test_data/*
+!/test_data/rename-baseline/
+!/test_data/rename-baseline/*.srt
+/test_data/rename-baseline/*.local.srt
