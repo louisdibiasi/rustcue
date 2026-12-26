@@ -170,6 +170,10 @@ pub struct VideoDecoderFFmpegBinary {}
 
 static PROGRESS_PRESCALER: i64 = 200;
 
+/// How much audio is read from ffmpeg at a time. Keep it small: on Windows a very large buffer
+/// makes every pipe read slow.
+const STDOUT_BUFFER_BYTES: usize = 64 * 1024;
+
 /// How much of ffmpeg's error output is kept for the error message.
 const STDERR_KEPT_BYTES: u64 = 64 * 1024;
 
@@ -328,7 +332,7 @@ impl VideoDecoderFFmpegBinary {
             SingleByte(u8),
         }
 
-        let mut data: Vec<u8> = std::vec::from_elem(0, 200 * 1024 * 1024);
+        let mut data: Vec<u8> = std::vec::from_elem(0, STDOUT_BUFFER_BYTES);
         let data2_cap = 1024 * 1024;
         let mut data2: Vec<i16> = Vec::with_capacity(data2_cap);
         let mut parser_state: ParserState = ParserState::Start;
@@ -509,7 +513,7 @@ mod tests {
     #[ignore = "run as a child process"]
     fn noisy_fake_ffmpeg() {
         std::io::stderr().write_all(&vec![b'w'; 4 << 20]).unwrap();
-        std::io::stdout().write_all(&[0; 32000]).unwrap();
+        std::io::stdout().write_all(&[0; 1_000_000]).unwrap();
     }
 
     #[test]
@@ -522,7 +526,7 @@ mod tests {
         ])
         .unwrap();
 
-        assert!(samples >= 16000, "{samples}");
+        assert!(samples >= 500_000, "{samples}");
     }
 
     #[test]
