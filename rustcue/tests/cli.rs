@@ -204,3 +204,14 @@ fn says_which_ffmpeg_tool_is_missing() {
         assert!(!stdout.contains("caused by"), "{stdout}");
     }
 }
+
+#[test]
+fn prints_usage_and_exits_when_started_without_arguments() {
+    let output = rustcue(&[], &[]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    assert!(stdout.contains("Run it from a terminal"), "{stdout}");
+    assert!(stdout.contains("Usage:"), "{stdout}");
+    assert!(!stdout.contains("Press Enter"), "{stdout}");
+}

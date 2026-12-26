@@ -21,6 +21,8 @@
 
 // Alg* stands for algorithm (the internal alass algorithm types)
 
+mod console;
+
 use clap::{Arg, ArgAction, Command};
 use encoding_rs::Encoding;
 use rustcue_core::{TimeDelta as AlgTimeDelta, align};
@@ -129,8 +131,8 @@ struct Arguments {
     audio_index: Option<usize>,
 }
 
-fn parse_args() -> Result<Arguments, InputArgumentsError> {
-    let matches = Command::new(PKG_NAME.unwrap_or("unkown (not compiled with cargo)"))
+fn command() -> Command {
+    Command::new(PKG_NAME.unwrap_or("unkown (not compiled with cargo)"))
         .version(PKG_VERSION.unwrap_or("unknown (not compiled with cargo)"))
         .about(PKG_DESCRIPTION.unwrap_or("unknown (not compiled with cargo)"))
         .arg(Arg::new("reference-file")
@@ -207,7 +209,25 @@ fn parse_args() -> Result<Arguments, InputArgumentsError> {
             .required(false)
         )
         .after_help("This program works with .srt, .ass/.ssa, .idx and .sub files. The corrected file will have the same format as the incorrect file.")
-        .get_matches();
+}
+
+/// Shown instead of an error about missing arguments.
+fn print_usage() {
+    println!("rustcue fixes the timing of subtitles by comparing them with a video or with correct subtitles.");
+    println!();
+    println!("Run it from a terminal:");
+    println!();
+    println!("    rustcue <video or correct subtitle file> <subtitle file to fix> <output file>");
+    println!();
+    println!("Example:");
+    println!();
+    println!("    rustcue movie.mkv movie.srt movie.fixed.srt");
+    println!();
+    println!("{}", command().render_help());
+}
+
+fn parse_args() -> Result<Arguments, InputArgumentsError> {
+    let matches = command().get_matches();
 
     let reference_file_path: PathBuf = matches.get_one::<String>("reference-file").unwrap().into();
     let incorrect_file_path: PathBuf = matches.get_one::<String>("incorrect-sub-file").unwrap().into();
@@ -519,6 +539,12 @@ fn run() -> anyhow::Result<()> {
 // //////////////////////////////////////////////////////////////////////////////////////////////////
 
 fn main() {
+    if std::env::args_os().len() <= 1 {
+        print_usage();
+        console::wait_if_double_clicked();
+        std::process::exit(2);
+    }
+
     match run() {
         Ok(_) => std::process::exit(0),
         Err(error) => {
