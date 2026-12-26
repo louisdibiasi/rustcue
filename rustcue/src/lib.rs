@@ -11,6 +11,7 @@ use std::result::Result;
 use errors::*;
 
 pub mod errors;
+mod srt_repair;
 mod text_decoding;
 pub mod video_decoder;
 
@@ -222,10 +223,10 @@ impl SubtitleFileHandler {
         })?;
 
         let parse_result = match file_format {
-            SubtitleFormat::SubRip | SubtitleFormat::SubStationAlpha => {
-                text_decoding::decode(&sub_data, sub_encoding)
-                    .and_then(|content| parse_str(file_format, &content, sub_fps))
-            }
+            SubtitleFormat::SubRip => text_decoding::decode(&sub_data, sub_encoding)
+                .and_then(|content| parse_str(file_format, &srt_repair::repair(&content), sub_fps)),
+            SubtitleFormat::SubStationAlpha => text_decoding::decode(&sub_data, sub_encoding)
+                .and_then(|content| parse_str(file_format, &content, sub_fps)),
             _ => parse_bytes(file_format, &sub_data, sub_encoding, sub_fps),
         };
         let parsed_subtitle_data: SubtitleFile = parse_result.map_err(|source| {

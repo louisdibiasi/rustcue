@@ -95,3 +95,42 @@ fn keeps_a_lone_accented_letter_in_a_utf8_file() {
         assert_eq!(fs::read_to_string(&output_path).unwrap(), content, "{name}");
     }
 }
+
+#[test]
+fn accepts_blank_lines_and_stray_marks_around_srt_cues() {
+    const FIRST: &str = "1\n00:00:01,000 --> 00:00:02,000\n";
+    const SECOND: &str = "2\n00:00:03,000 --> 00:00:04,000\nB\n\n";
+    let font = r#"<font size="15">- Do not soak in water."#;
+    let cases = [
+        (
+            "blank inside a cue",
+            format!("{FIRST}A\n\n{font}\n\n{SECOND}"),
+            format!("{FIRST}A\n{font}\n\n{SECOND}"),
+        ),
+        ("blank after the timing line", format!("{FIRST}\nA\n\n{SECOND}"), format!("{FIRST}A\n\n{SECOND}")),
+        (
+            "missing index number",
+            format!("{FIRST}A\n\n00:00:03,000 --> 00:00:04,000\nB\n\n"),
+            format!("{FIRST}A\n\n{SECOND}"),
+        ),
+        ("byte order mark between cues", format!("{FIRST}A\n\n\u{feff}{SECOND}"), format!("{FIRST}A\n\n{SECOND}")),
+        ("zero-width space between cues", format!("{FIRST}A\n\n\u{200b}\n{SECOND}"), format!("{FIRST}A\n\n{SECOND}")),
+        (
+            "stray text after the last cue",
+            format!("{FIRST}A\n\n{SECOND}<i>end</i>\n"),
+            format!("{FIRST}A\n\n2\n00:00:03,000 --> 00:00:04,000\nB\n<i>end</i>\n\n"),
+        ),
+    ];
+    let scratch = Scratch::new("srt-repair");
+    let reference = scratch.file("reference.srt", TWO_CUE_REFERENCE);
+
+    for (name, broken, repaired) in cases {
+        let input = scratch.file("input.srt", &broken);
+        let output_path = scratch.path("output.srt");
+
+        let output = rustcue(&[&reference, &input, &output_path], &["--no-split", "-g"]);
+
+        assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stdout));
+        assert_eq!(fs::read_to_string(&output_path).unwrap(), repaired, "{name}");
+    }
+}

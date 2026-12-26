@@ -1,0 +1,155 @@
+//! Tidies up real-world SubRip files that `subparse` rejects with "invalid digit found in string".
+//!
+//! `subparse` treats the first line after a blank line as a cue number, so one stray blank line
+//! inside a cue makes the whole file unreadable. Only separators are changed here; every line of
+//! text is kept.
+
+/// Characters that make a line look empty without being removed by `str::trim`.
+const INVISIBLE: [char; 2] = ['\u{feff}', '\u{200b}'];
+
+/// Returns `content` with the cue separators made regular:
+///
+/// * a blank line that is not followed by a new cue is removed, so the text joins the cue before it
+/// * a cue without a number gets the previous number plus one
+/// * a cue that directly follows the previous one gets a separating blank line
+pub fn repair(content: &str) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut output: Vec<String> = Vec::with_capacity(lines.len());
+    let mut last_index: Option<i64> = None;
+    let mut position = 0;
+
+    while position < lines.len() {
+        let line = lines[position];
+        let at_block_start = output.last().is_none_or(|previous| previous.is_empty());
+
+        if visible(line).is_empty() {
+            let next = next_visible(&lines, position);
+            let separates = last_index.is_none() || next.is_none_or(|next| starts_cue(&lines, next));
+            if separates {
+                output.push(String::new());
+            } else if !line.trim().is_empty() {
+                output.push(line.to_string());
+            }
+            position += 1;
+            continue;
+        }
+
+        if let Some(timing_position) = cue_timing_position(&lines, position, at_block_start) {
+            let index = if timing_position == position {
+                last_index.map_or(1, |index| index + 1)
+            } else {
+                parse_index(line).expect("checked by cue_timing_position")
+            };
+            if !at_block_start {
+                output.push(String::new());
+            }
+            output.push(index.to_string());
+            output.push(visible(lines[timing_position]).to_string());
+            last_index = Some(index);
+            position = timing_position + 1;
+            continue;
+        }
+
+        output.push(line.to_string());
+        position += 1;
+    }
+
+    output.join("\n")
+}
+
+fn visible(line: &str) -> &str {
+    line.trim_matches(|c: char| c.is_whitespace() || INVISIBLE.contains(&c))
+}
+
+fn next_visible(lines: &[&str], after: usize) -> Option<usize> {
+    (after + 1..lines.len()).find(|&i| !visible(lines[i]).is_empty())
+}
+
+/// Whether a new cue begins at this line, given that a blank line precedes it.
+fn starts_cue(lines: &[&str], position: usize) -> bool {
+    cue_timing_position(lines, position, true).is_some()
+}
+
+/// If a cue begins at `position`, returns the position of its timing line. This equals `position`
+/// for a cue whose number is missing.
+fn cue_timing_position(lines: &[&str], position: usize, at_block_start: bool) -> Option<usize> {
+    if at_block_start && is_timing(lines[position]) {
+        return Some(position);
+    }
+
+    parse_index(lines[position])?;
+    // Blank lines between the number and the timing are only skipped at the start of a block,
+    // otherwise a number spoken in the dialog could be mistaken for a cue number.
+    let timing_position = if at_block_start {
+        next_visible(lines, position)?
+    } else {
+        position + 1
+    };
+    lines
+        .get(timing_position)
+        .filter(|line| is_timing(line))
+        .map(|_| timing_position)
+}
+
+fn parse_index(line: &str) -> Option<i64> {
+    visible(line).parse().ok()
+}
+
+/// Whether the line looks like `00:00:01,000 --> 00:00:02,000`.
+fn is_timing(line: &str) -> bool {
+    visible(line)
+        .split_once("-->")
+        .is_some_and(|(start, end)| is_timestamp(start) && is_timestamp(end))
+}
+
+fn is_timestamp(text: &str) -> bool {
+    let fields: Vec<&str> = text.trim().split([':', ',']).collect();
+    fields.len() == 4
+        && fields.iter().all(|field| {
+            let digits = field.trim_start_matches('-');
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CUE_1: &str = "1\n00:00:01,000 --> 00:00:02,000\n";
+    const CUE_2: &str = "2\n00:00:03,000 --> 00:00:04,000\nB\n";
+
+    #[test]
+    fn leaves_a_well_formed_file_unchanged() {
+        let content = format!("{CUE_1}A\n\n\n{CUE_2}\n3\n00:00:05,000 --> 00:00:06,000\n\n");
+
+        assert_eq!(repair(&content), content.strip_suffix('\n').unwrap());
+    }
+
+    #[test]
+    fn keeps_a_number_after_a_blank_line_as_dialog() {
+        let content = format!("{CUE_1}The year was\n\n1984\n\n{CUE_2}");
+
+        assert_eq!(repair(&content), format!("{CUE_1}The year was\n1984\n\n2\n00:00:03,000 --> 00:00:04,000\nB"));
+    }
+
+    #[test]
+    fn joins_a_cue_number_separated_from_its_timing_line() {
+        let content = "1\n\n00:00:01,000 --> 00:00:02,000\nA\n";
+
+        assert_eq!(repair(content), format!("{CUE_1}A"));
+    }
+
+    #[test]
+    fn separates_a_cue_that_follows_repaired_text_without_a_blank_line() {
+        let content = format!("{CUE_1}A\n\nB\n{CUE_2}");
+
+        assert_eq!(repair(&content), format!("{CUE_1}A\nB\n\n2\n00:00:03,000 --> 00:00:04,000\nB"));
+    }
+
+    #[test]
+    fn leaves_text_before_the_first_cue_alone() {
+        let content = format!("junk\n\n{CUE_1}A");
+
+        assert_eq!(repair(&content), content);
+    }
+}
