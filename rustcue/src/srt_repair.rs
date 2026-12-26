@@ -24,7 +24,7 @@ pub fn repair(content: &str) -> String {
 
         if visible(line).is_empty() {
             let next = next_visible(&lines, position);
-            let separates = last_index.is_none() || next.is_none_or(|next| starts_cue(&lines, next));
+            let separates = last_index.is_none() || next.is_none_or(|next| starts_block(&lines, next));
             if separates {
                 output.push(String::new());
             } else if !line.trim().is_empty() {
@@ -65,9 +65,10 @@ fn next_visible(lines: &[&str], after: usize) -> Option<usize> {
     (after + 1..lines.len()).find(|&i| !visible(lines[i]).is_empty())
 }
 
-/// Whether a new cue begins at this line, given that a blank line precedes it.
-fn starts_cue(lines: &[&str], position: usize) -> bool {
-    cue_timing_position(lines, position, true).is_some()
+/// Whether the text after a blank line has to stay apart from the cue before it: a new cue begins
+/// here, or a timing line follows that must not be read as dialog.
+fn starts_block(lines: &[&str], position: usize) -> bool {
+    cue_timing_position(lines, position, true).is_some() || lines.get(position + 1).is_some_and(|line| is_timing(line))
 }
 
 /// If a cue begins at `position`, returns the position of its timing line. This equals `position`
@@ -95,20 +96,13 @@ fn parse_index(line: &str) -> Option<i64> {
     visible(line).parse().ok()
 }
 
-/// Whether the line looks like `00:00:01,000 --> 00:00:02,000`.
+/// Whether the line is meant to be a timing line such as `00:00:01,000 --> 00:00:02,000`. This is
+/// deliberately lenient: a malformed one must stay apart from the cue before it, so that `subparse`
+/// rejects it instead of it being read as dialog.
 fn is_timing(line: &str) -> bool {
-    visible(line)
-        .split_once("-->")
-        .is_some_and(|(start, end)| is_timestamp(start) && is_timestamp(end))
-}
-
-fn is_timestamp(text: &str) -> bool {
-    let fields: Vec<&str> = text.trim().split([':', ',']).collect();
-    fields.len() == 4
-        && fields.iter().all(|field| {
-            let digits = field.trim_start_matches('-');
-            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-        })
+    let line = visible(line);
+    line.starts_with(|c: char| c.is_ascii_digit() || c == '-')
+        && line.split_once("-->").is_some_and(|(start, _)| start.contains(':'))
 }
 
 #[cfg(test)]
@@ -150,6 +144,20 @@ mod tests {
             repair(&content),
             format!("{CUE_1}A\nB\n\n2\n00:00:03,000 --> 00:00:04,000\nB")
         );
+    }
+
+    #[test]
+    fn does_not_swallow_a_cue_with_a_malformed_number_or_timing_line() {
+        for broken in [
+            "2\n00:00:03.000 --> 00:00:04.000\nB",
+            "2\n00:00:03,000 --> 00:00:04,000 X1:10 X2:20\nB",
+            "2.\n00:00:03,000 --> 00:00:04,000\nB",
+        ] {
+            let content = format!("{CUE_1}A\n\n{broken}");
+
+            // Left as it is, so that subparse still reports the bad line.
+            assert_eq!(repair(&content), content);
+        }
     }
 
     #[test]
