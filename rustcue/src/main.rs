@@ -126,6 +126,7 @@ struct Arguments {
 
     guess_fps_ratio: bool,
     no_split_mode: bool,
+    match_all_lines: bool,
     speed_optimization: Option<f64>,
 
     audio_index: Option<usize>,
@@ -202,6 +203,11 @@ fn command() -> Command {
             .action(ArgAction::SetTrue)
             .alias("disable-framerate-guessing")
         )
+        .arg(Arg::new("match-all-lines")
+            .help("also use song lyrics, sound descriptions and ASS signs for matching; by default they are ignored while matching and moved along with the neighbouring lines")
+            .long("match-all-lines")
+            .action(ArgAction::SetTrue)
+        )
         .arg(Arg::new("audio-index")
             .help("specifies the audio index in the reference video file")
             .long("index")
@@ -276,6 +282,7 @@ fn parse_args() -> Result<Arguments, InputArgumentsError> {
         encoding_ref: get_encoding(&matches, "encoding-ref")?,
         encoding_inc: get_encoding(&matches, "encoding-inc")?,
         no_split_mode,
+        match_all_lines: matches.get_flag("match-all-lines"),
         guess_fps_ratio: !matches.get_flag("disable-fps-guessing"),
         speed_optimization: if speed_optimization <= 0. {
             None
@@ -364,10 +371,33 @@ fn run() -> anyhow::Result<()> {
         .into());
     }
 
+    let (inc_mask, ref_mask) = if args.match_all_lines {
+        (
+            vec![true; inc_file.timespans().len()],
+            vec![true; ref_file.timespans().len()],
+        )
+    } else {
+        (inc_file.lines_to_match().to_vec(), ref_file.lines_to_match())
+    };
+    for (name, mask) in [("reference", &ref_mask), ("incorrect", &inc_mask)] {
+        let ignored = mask.iter().filter(|&&matched| !matched).count();
+        if ignored > 0 {
+            println!(
+                "info: ignoring {} of {} lines of the {} file while matching (lyrics, sound descriptions, signs); pass '--match-all-lines' to use them",
+                ignored,
+                mask.len(),
+                name
+            );
+            println!();
+        }
+    }
+
+    let inc_matched_timespans = line_filter::select(inc_file.timespans(), &inc_mask);
+    let ref_matched_timespans = line_filter::select(ref_file.timespans(), &ref_mask);
     let mut inc_aligner_timespans: Vec<rustcue_core::TimeSpan> =
-        timings_to_alg_timespans(inc_file.timespans(), args.interval);
+        timings_to_alg_timespans(&inc_matched_timespans, args.interval);
     let ref_aligner_timespans: Vec<rustcue_core::TimeSpan> =
-        timings_to_alg_timespans(ref_file.timespans(), args.interval);
+        timings_to_alg_timespans(&ref_matched_timespans, args.interval);
 
     let mut fps_scaling_factor = 1.;
     if args.guess_fps_ratio {
@@ -427,6 +457,7 @@ fn run() -> anyhow::Result<()> {
         )
         .0;
     }
+    let alg_deltas = line_filter::spread_to_all_lines(&alg_deltas, inc_file.timespans(), &inc_mask);
     let deltas = alg_deltas_to_timing_deltas(&alg_deltas, args.interval);
 
     // group subtitles lines which have the same offset

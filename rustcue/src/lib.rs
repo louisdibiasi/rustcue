@@ -11,6 +11,7 @@ use std::result::Result;
 use errors::*;
 
 pub mod errors;
+pub mod line_filter;
 mod srt_repair;
 mod text_decoding;
 pub mod video_decoder;
@@ -220,6 +221,7 @@ pub struct SubtitleFileHandler {
     file_format: subparse::SubtitleFormat,
     subtitle_file: SubtitleFile,
     subparse_timespans: Vec<subparse::timetypes::TimeSpan>,
+    lines_to_match: Vec<bool>,
 }
 
 impl SubtitleFileHandler {
@@ -237,33 +239,39 @@ impl SubtitleFileHandler {
             InputSubtitleErrorKind::UnknownSubtitleFormat(file_path.to_path_buf()).with_source(subparse_error(source))
         })?;
 
+        let mut styles = Vec::new();
         let parse_result = match file_format {
             SubtitleFormat::SubRip => text_decoding::decode(&sub_data, sub_encoding)
                 .and_then(|content| parse_str(file_format, &srt_repair::repair(&content), sub_fps)),
-            SubtitleFormat::SubStationAlpha => text_decoding::decode(&sub_data, sub_encoding)
-                .and_then(|content| parse_str(file_format, &content, sub_fps)),
+            SubtitleFormat::SubStationAlpha => text_decoding::decode(&sub_data, sub_encoding).and_then(|content| {
+                styles = line_filter::ass_styles(&content);
+                parse_str(file_format, &content, sub_fps)
+            }),
             _ => parse_bytes(file_format, &sub_data, sub_encoding, sub_fps),
         };
         let parsed_subtitle_data: SubtitleFile = parse_result.map_err(|source| {
             InputSubtitleErrorKind::ParsingSubtitleFailed(file_path.to_path_buf()).with_source(subparse_error(source))
         })?;
 
-        let subparse_timespans: Vec<subparse::timetypes::TimeSpan> = parsed_subtitle_data
+        let (subparse_timespans, texts): (Vec<subparse::timetypes::TimeSpan>, Vec<Option<String>>) = parsed_subtitle_data
             .get_subtitle_entries()
             .map_err(|source| {
                 InputSubtitleErrorKind::RetreivingSubtitleLinesFailed(file_path.to_path_buf())
                     .with_source(subparse_error(source))
             })?
             .into_iter()
-            .map(|subentry| subentry.timespan)
-            .map(|timespan: subparse::timetypes::TimeSpan| {
-                TimeSpan::new(min(timespan.start, timespan.end), max(timespan.start, timespan.end))
+            .map(|subentry| {
+                let timespan = subentry.timespan;
+                let ordered = TimeSpan::new(min(timespan.start, timespan.end), max(timespan.start, timespan.end));
+                (ordered, subentry.line)
             })
-            .collect();
+            .unzip();
+        let lines_to_match = line_filter::lines_to_match(file_format, &texts, &styles);
 
         Ok(SubtitleFileHandler {
             file_format: file_format,
             subparse_timespans,
+            lines_to_match,
             subtitle_file: parsed_subtitle_data,
         })
     }
@@ -274,6 +282,11 @@ impl SubtitleFileHandler {
 
     pub fn timespans(&self) -> &[subparse::timetypes::TimeSpan] {
         self.subparse_timespans.as_slice()
+    }
+
+    /// For every line, whether it takes part in matching.
+    pub fn lines_to_match(&self) -> &[bool] {
+        &self.lines_to_match
     }
 
     pub fn into_subtitle_file(self) -> subparse::SubtitleFile {
@@ -434,6 +447,14 @@ impl InputFileHandler {
         match self {
             InputFileHandler::Video(video_handler) => video_handler.timespans(),
             InputFileHandler::Subtitle(sub_handler) => sub_handler.timespans(),
+        }
+    }
+
+    /// For every time span, whether it takes part in matching. Video files have only speech.
+    pub fn lines_to_match(&self) -> Vec<bool> {
+        match self {
+            InputFileHandler::Video(video_handler) => vec![true; video_handler.timespans().len()],
+            InputFileHandler::Subtitle(sub_handler) => sub_handler.lines_to_match().to_vec(),
         }
     }
 

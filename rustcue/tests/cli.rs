@@ -215,3 +215,95 @@ fn prints_usage_and_exits_when_started_without_arguments() {
     assert!(stdout.contains("Usage:"), "{stdout}");
     assert!(!stdout.contains("Press Enter"), "{stdout}");
 }
+
+/// Start times in seconds of the spoken lines in the reference; the file to fix is `LATE` behind.
+const SPEECH: [u32; 4] = [100, 117, 141, 180];
+const LATE: u32 = 5;
+/// Start times of lines that are already in place in both files. There are more of them than spoken
+/// lines, so they decide the offset whenever they take part in matching.
+const OTHERS: [u32; 8] = [300, 320, 345, 375, 410, 450, 495, 545];
+
+fn srt(cues: &[(u32, &str)]) -> String {
+    cues.iter()
+        .enumerate()
+        .map(|(i, (start, text))| {
+            let time = |seconds: u32| format!("00:{:02}:{:02},000", seconds / 60, seconds % 60);
+            format!("{}\n{} --> {}\n{text}\n\n", i + 1, time(*start), time(start + 2))
+        })
+        .collect()
+}
+
+fn speech_and_others<'a>(speech_delay: u32, others: &[&'a str]) -> Vec<(u32, &'a str)> {
+    let speech = SPEECH.iter().map(|start| (start + speech_delay, "Where were you?"));
+    let others = OTHERS.iter().zip(others.iter().cycle()).map(|(start, text)| (*start, *text));
+    speech.chain(others).collect()
+}
+
+#[test]
+fn ignores_lyrics_and_sound_descriptions_but_keeps_and_shifts_them() {
+    let others = ["<i>♪ la la ♪</i>", "♪♪～", "[door slams]", "(SIGHS)", "{\\an8}- [thunder]\n- ♫ oh"];
+    let scratch = Scratch::new("lyrics");
+    let reference = scratch.file("reference.srt", &srt(&speech_and_others(0, &others)));
+    let input = scratch.file("input.srt", &srt(&speech_and_others(LATE, &others)));
+    let output_path = scratch.path("output.srt");
+
+    assert_success(&rustcue(&[&reference, &input, &output_path], &["--no-split", "-g"]));
+    let expected: Vec<(u32, &str)> = speech_and_others(LATE, &others)
+        .into_iter()
+        .map(|(start, text)| (start - LATE, text))
+        .collect();
+    assert_eq!(fs::read_to_string(&output_path).unwrap(), srt(&expected));
+
+    assert_success(&rustcue(&[&reference, &input, &output_path], &["--no-split", "-g", "--match-all-lines"]));
+    assert_eq!(fs::read_to_string(&output_path).unwrap(), srt(&speech_and_others(LATE, &others)));
+}
+
+#[test]
+fn ignores_ass_signs_and_songs_by_style_and_position() {
+    let others = [
+        ("Signs", "Bakery"),
+        ("OP-Romaji", "kimi no na wa"),
+        ("Default", "{\\pos(320,40)}Station"),
+        ("Default", "{\\fad(100,100)\\move(0,0,9,9)}Exit"),
+    ];
+    let ass = |speech_start: u32, others_start: u32| {
+        let line = |start: u32, style: &str, text: &str| {
+            let time = |seconds: u32| format!("0:{:02}:{:02}.00", seconds / 60, seconds % 60);
+            format!("Dialogue: 0,{},{},{style},,0,0,0,,{text}\n", time(start), time(start + 2))
+        };
+        let mut file = String::from(
+            "[Script Info]\nTitle: test\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+        );
+        for start in SPEECH {
+            file += &line(start + speech_start, "Default", "Where were you, then?");
+        }
+        for (start, (style, text)) in OTHERS.iter().zip(others.iter().cycle()) {
+            file += &line(start - LATE + others_start, style, text);
+        }
+        file
+    };
+    let scratch = Scratch::new("signs");
+    let reference = scratch.file("reference.ass", &ass(0, LATE));
+    let input = scratch.file("input.ass", &ass(LATE, LATE));
+    let output_path = scratch.path("output.ass");
+
+    assert_success(&rustcue(&[&reference, &input, &output_path], &["--no-split", "-g"]));
+
+    assert_eq!(fs::read_to_string(&output_path).unwrap(), ass(0, 0));
+}
+
+#[test]
+fn matches_every_line_when_nothing_else_would_be_left() {
+    let lyrics = |delay: u32| {
+        let cues: Vec<(u32, &str)> = SPEECH.iter().map(|start| (start + delay, "♪ la ♪")).collect();
+        srt(&cues)
+    };
+    let scratch = Scratch::new("only-lyrics");
+    let reference = scratch.file("reference.srt", &lyrics(0));
+    let input = scratch.file("input.srt", &lyrics(LATE));
+    let output_path = scratch.path("output.srt");
+
+    assert_success(&rustcue(&[&reference, &input, &output_path], &["--no-split", "-g"]));
+
+    assert_eq!(fs::read_to_string(&output_path).unwrap(), lyrics(0));
+}

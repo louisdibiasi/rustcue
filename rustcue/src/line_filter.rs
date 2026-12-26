@@ -1,0 +1,321 @@
+//! Finds the subtitle lines that are not speech: song lyrics, sound descriptions and ASS signs.
+//!
+//! The file to compare with often lacks them (a video's voice detection, or subtitles made for
+//! viewers who can hear), so they are left out while matching. They stay in the output and are
+//! moved along with their neighbours.
+
+use subparse::SubtitleFormat;
+use subparse::timetypes::TimeSpan;
+
+const NOTES: [char; 4] = ['♩', '♪', '♫', '♬'];
+
+const BRACKETS: [(char, char); 6] = [('[', ']'), ('(', ')'), ('（', '）'), ('［', '］'), ('【', '】'), ('〔', '〕')];
+
+/// Words in an ASS style name that mark signs and songs, compared without regard to case.
+const SIGN_AND_SONG_STYLES: [&str; 9] = [
+    "sign", "signs", "song", "songs", "karaoke", "kara", "lyrics", "opening", "ending",
+];
+
+/// Short forms for "opening" and "ending". They must be in capitals, as "Ed" is also a name.
+const SHORT_SONG_STYLES: [&str; 2] = ["OP", "ED"];
+
+/// ASS override tags that place a line at a chosen point of the picture.
+const POSITIONING_TAGS: [&str; 2] = ["\\pos(", "\\move("];
+
+/// Returns for every subtitle line whether it takes part in matching. If no line would be left,
+/// all of them do.
+///
+/// `styles` holds the ASS style name of each line and is empty for other formats.
+pub fn lines_to_match(format: SubtitleFormat, texts: &[Option<String>], styles: &[String]) -> Vec<bool> {
+    let mask: Vec<bool> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let is_sign_or_song = styles.get(i).is_some_and(|style| is_sign_or_song_style(style));
+            !is_sign_or_song && !text.as_deref().is_some_and(|text| is_non_speech(format, text))
+        })
+        .collect();
+
+    if mask.contains(&true) {
+        mask
+    } else {
+        vec![true; texts.len()]
+    }
+}
+
+/// The items for which `mask` is set.
+pub fn select<T: Copy>(items: &[T], mask: &[bool]) -> Vec<T> {
+    items
+        .iter()
+        .zip(mask)
+        .filter_map(|(item, &keep)| keep.then_some(*item))
+        .collect()
+}
+
+/// Turns the offsets of the matched lines into offsets for all lines: a line that was left out
+/// gets the offset of the matched line closest to it in time.
+pub fn spread_to_all_lines<D: Copy>(matched_offsets: &[D], timespans: &[TimeSpan], mask: &[bool]) -> Vec<D> {
+    let matched: Vec<(TimeSpan, D)> = select(timespans, mask)
+        .into_iter()
+        .zip(matched_offsets.iter().copied())
+        .collect();
+    let mut next_matched = matched.iter();
+
+    timespans
+        .iter()
+        .zip(mask)
+        .map(|(timespan, &is_matched)| {
+            let neighbour = if is_matched {
+                next_matched.next()
+            } else {
+                matched.iter().min_by_key(|(other, _)| distance(*timespan, *other))
+            };
+            neighbour.expect("there is an offset for every matched line").1
+        })
+        .collect()
+}
+
+/// The time between two lines, then between their starts to choose among overlapping ones.
+fn distance(a: TimeSpan, b: TimeSpan) -> (i64, i64) {
+    let gap = a.start.msecs().max(b.start.msecs()) - a.end.msecs().min(b.end.msecs());
+    (gap.max(0), (a.start.msecs() - b.start.msecs()).abs())
+}
+
+/// The ASS style name of every `Dialogue:` line, in file order.
+pub fn ass_styles(content: &str) -> Vec<String> {
+    let mut in_events = false;
+    let mut field_count = 0;
+    let mut style_field = None;
+    let mut styles = Vec::new();
+
+    for line in content.lines().map(str::trim) {
+        if line.starts_with('[') && line.ends_with(']') {
+            in_events = line == "[Events]";
+        } else if !in_events {
+            continue;
+        } else if let Some(format) = line.strip_prefix("Format:") {
+            let fields: Vec<&str> = format.split(',').map(str::trim).collect();
+            field_count = fields.len();
+            style_field = fields.iter().position(|field| *field == "Style");
+        } else if let Some(dialogue) = line.strip_prefix("Dialogue:") {
+            let style = style_field.and_then(|i| dialogue.splitn(field_count, ',').nth(i));
+            styles.push(style.unwrap_or_default().trim().to_string());
+        }
+    }
+
+    styles
+}
+
+fn is_sign_or_song_style(style: &str) -> bool {
+    words(style).iter().any(|word| {
+        SHORT_SONG_STYLES.contains(&word.as_str()) || SIGN_AND_SONG_STYLES.contains(&word.to_lowercase().as_str())
+    })
+}
+
+/// Splits `OP-Romaji`, `OPRomaji` and `opRomaji2` into their words.
+fn words(name: &str) -> Vec<String> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut words = vec![String::new()];
+
+    for (i, &c) in chars.iter().enumerate() {
+        let previous = i.checked_sub(1).map(|i| chars[i]);
+        let starts_word = c.is_uppercase()
+            && previous.is_some_and(|previous| {
+                previous.is_lowercase()
+                    || (previous.is_uppercase() && chars.get(i + 1).is_some_and(|next| next.is_lowercase()))
+            });
+        if !c.is_alphabetic() || starts_word {
+            words.push(String::new());
+        }
+        if c.is_alphabetic() {
+            words.last_mut().expect("never empty").push(c);
+        }
+    }
+
+    words.retain(|word| !word.is_empty());
+    words
+}
+
+/// Whether a line's text is song lyrics, a sound description or a positioned ASS sign.
+fn is_non_speech(format: SubtitleFormat, text: &str) -> bool {
+    if format == SubtitleFormat::SubStationAlpha && has_positioning_tag(text) {
+        return true;
+    }
+
+    let plain = plain_text(format, text);
+    let lines: Vec<&str> = plain.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+        return false;
+    };
+
+    // The line as a whole: a bracketed description or lyrics that run over several rows.
+    let whole = lines.join(" ");
+    if is_only_bracketed(&whole) || (starts_with_note(first) && ends_with_note(last)) {
+        return true;
+    }
+
+    // Or every row on its own.
+    lines
+        .iter()
+        .all(|line| is_only_bracketed(line) || starts_with_note(line) || ends_with_note(line))
+}
+
+fn has_positioning_tag(text: &str) -> bool {
+    text.split('{')
+        .skip(1)
+        .filter_map(|rest| rest.split_once('}'))
+        .any(|(tags, _)| POSITIONING_TAGS.iter().any(|tag| tags.contains(tag)))
+}
+
+/// The text without `{...}` and `<...>` tags, one row per line.
+fn plain_text(format: SubtitleFormat, text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+
+    while let Some(c) = rest.chars().next() {
+        let closing = match c {
+            '{' => Some('}'),
+            '<' if rest[1..].starts_with(|next: char| next.is_ascii_alphabetic() || next == '/') => Some('>'),
+            _ => None,
+        };
+        match closing.and_then(|closing| rest.find(closing)) {
+            Some(end) => rest = &rest[end + 1..],
+            None => {
+                plain.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+
+    let plain = plain.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ");
+    if format == SubtitleFormat::MicroDVD {
+        plain.replace('|', "\n")
+    } else {
+        plain
+    }
+}
+
+fn starts_with_note(line: &str) -> bool {
+    line.trim_start_matches(|c: char| c.is_whitespace() || is_dash(c))
+        .starts_with(NOTES)
+}
+
+fn ends_with_note(line: &str) -> bool {
+    line.trim_end().ends_with(NOTES)
+}
+
+fn is_dash(c: char) -> bool {
+    matches!(c, '-' | '–' | '—')
+}
+
+/// Whether there is nothing but bracketed text, apart from dashes, notes and spaces.
+fn is_only_bracketed(line: &str) -> bool {
+    let mut open: Vec<char> = Vec::new();
+    let mut found_brackets = false;
+
+    for c in line.chars() {
+        if let Some(&(_, closing)) = BRACKETS.iter().find(|(opening, _)| *opening == c) {
+            open.push(closing);
+            found_brackets = true;
+        } else if BRACKETS.iter().any(|(_, closing)| *closing == c) {
+            if open.pop() != Some(c) {
+                return false;
+            }
+        } else if open.is_empty() && !(c.is_whitespace() || is_dash(c) || NOTES.contains(&c) || "~～".contains(c)) {
+            return false;
+        }
+    }
+
+    found_brackets && open.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use subparse::timetypes::TimePoint;
+
+    fn ignored(text: &str) -> bool {
+        is_non_speech(SubtitleFormat::SubRip, text)
+    }
+
+    #[test]
+    fn recognises_lyrics_and_sound_descriptions() {
+        for text in [
+            "♪ Happy birthday ♪",
+            "♪♪～",
+            "♪ Is this the real life\nIs this just\nfantasy ♪",
+            "<i>♫ la la</i>",
+            "- ♪ la la",
+            "[door slams]",
+            "(man speaking\nindistinctly)",
+            "（ドアの音）",
+            "- [sighs]\n- (LAUGHS)",
+            "<font size=\"15\">[music]</font>",
+            "[music] ♪",
+            "{\\i1}[thunder]{\\i0}\\N♪ oh ♪",
+        ] {
+            assert!(ignored(text), "{text:?} should be ignored");
+        }
+    }
+
+    #[test]
+    fn keeps_anything_with_spoken_words() {
+        for text in [
+            "Where were you?",
+            "[sighs] Where were you?",
+            "(John)\nWhere were you?",
+            "JOHN: (whispers)",
+            "[phone] hello [beep]",
+            "♪ la la ♪\n- Turn it off!",
+            "{\\an8}Up here.",
+            "a < b (maybe)",
+            "[unfinished",
+            "",
+        ] {
+            assert!(!ignored(text), "{text:?} should be kept");
+        }
+    }
+
+    #[test]
+    fn positioning_tags_only_count_in_ass_files() {
+        let text = "{\\an8\\pos(1,2)}Bakery";
+
+        assert!(is_non_speech(SubtitleFormat::SubStationAlpha, text));
+        assert!(!is_non_speech(SubtitleFormat::SubRip, text));
+    }
+
+    #[test]
+    fn recognises_sign_and_song_style_names() {
+        for style in ["Signs", "sign_2", "OP", "OPRomaji", "ED-English", "Song", "EndingKara", "TVSigns"] {
+            assert!(is_sign_or_song_style(style), "{style}");
+        }
+        for style in ["Default", "Main", "Ed", "Edward", "Design", "Top", "Operator", "Flashback"] {
+            assert!(!is_sign_or_song_style(style), "{style}");
+        }
+    }
+
+    #[test]
+    fn reads_the_style_of_each_dialogue_line() {
+        let content = "[V4+ Styles]\nFormat: Name\n[Events]\nFormat: Layer, Start, End, Style, Text\n\
+                       Comment: 0,a,b,Signs,x\nDialogue: 0,a,b,Default,one, two\nDialogue: 0,a,b, Signs ,three\n";
+
+        assert_eq!(ass_styles(content), ["Default", "Signs"]);
+    }
+
+    #[test]
+    fn matches_all_lines_if_none_would_be_left() {
+        let texts = vec![Some("♪".to_string()), Some("[x]".to_string())];
+
+        assert_eq!(lines_to_match(SubtitleFormat::SubRip, &texts, &[]), [true, true]);
+    }
+
+    #[test]
+    fn gives_an_ignored_line_the_offset_of_the_closest_matched_line() {
+        let span = |start, end| TimeSpan::new(TimePoint::from_secs(start), TimePoint::from_secs(end));
+        // Not in time order, as ASS files often are.
+        let timespans = [span(10, 12), span(100, 102), span(13, 14), span(90, 91), span(101, 103)];
+        let mask = [true, true, false, false, false];
+
+        assert_eq!(spread_to_all_lines(&[1, 2], &timespans, &mask), [1, 2, 1, 2, 2]);
+    }
+}
