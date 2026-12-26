@@ -151,3 +151,8 @@ fn expect_argument_error(name: &str, flag: &str, expected: &str) {
 fn reports_an_unknown_encoding_label() {
     expect_argument_error("encoding", "--encoding-inc=klingon", "unknown encoding 'klingon' for 'encoding-inc'");
 }
+
+#[test]
+fn rejects_a_negative_speed_optimization() {
+    expect_argument_error("speed", "--speed-optimization=-1", "non-negative number for 'speed-optimization'");
+}

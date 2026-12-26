@@ -234,7 +234,7 @@ fn parse_args() -> Result<Arguments, InputArgumentsError> {
     }
 
     let speed_optimization: f64 = unpack_clap_number_f64(&matches, "speed-optimization")?;
-    if split_penalty < 0.0 {
+    if speed_optimization < 0.0 {
         return Err(InputArgumentsErrorKind::ExpectedNonNegativeNumber {
             argument_name: "speed-optimization".to_string(),
             value: speed_optimization,
