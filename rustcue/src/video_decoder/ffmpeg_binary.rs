@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::process::{ChildStdout, Command, Output, Stdio};
 use std::str::from_utf8;
+use std::thread::JoinHandle;
 
 use byteorder::ByteOrder;
 use serde::{Deserialize, Deserializer};
@@ -169,6 +170,20 @@ pub struct VideoDecoderFFmpegBinary {}
 
 static PROGRESS_PRESCALER: i64 = 200;
 
+/// How much of ffmpeg's error output is kept for the error message.
+const STDERR_KEPT_BYTES: u64 = 64 * 1024;
+
+/// Reads a subprocess pipe to its end on another thread and returns the first part of it. A
+/// process blocks once a pipe is full, so ffmpeg would otherwise stop writing audio.
+fn drain(mut pipe: impl Read + Send + 'static) -> JoinHandle<std::io::Result<Vec<u8>>> {
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        pipe.by_ref().take(STDERR_KEPT_BYTES).read_to_end(&mut kept)?;
+        std::io::copy(&mut pipe, &mut std::io::sink())?;
+        Ok(kept)
+    })
+}
+
 impl VideoDecoderFFmpegBinary {
     /// Samples are pushed in 8kHz mono/single-channel format.
     pub fn decode<T>(
@@ -306,6 +321,7 @@ impl VideoDecoderFFmpegBinary {
             })?;
 
         let mut stdout: ChildStdout = ffmpeg_process.stdout.take().unwrap();
+        let stderr_reader = drain(ffmpeg_process.stderr.take().expect("stderr is piped"));
 
         enum ParserState {
             Start,
@@ -357,11 +373,9 @@ impl VideoDecoderFFmpegBinary {
                             code: code,
                         };
 
-                        let mut stderr_data = Vec::new();
-                        ffmpeg_process
-                            .stderr
-                            .unwrap()
-                            .read_to_end(&mut stderr_data)
+                        let stderr_data = stderr_reader
+                            .join()
+                            .expect("reading stderr does not panic")
                             .map_err(|source| DecoderErrorKind::ReadError.with_source(source))?;
 
                         let stderr_str: String = String::from_utf8_lossy(&stderr_data).into();
@@ -451,6 +465,73 @@ impl VideoDecoderFFmpegBinary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// Returns the number of samples received.
+    struct CountingReceiver(usize);
+
+    impl crate::video_decoder::AudioReceiver for CountingReceiver {
+        type Output = usize;
+        type Error = std::io::Error;
+
+        fn push_samples(&mut self, samples: &[i16]) -> Result<(), std::io::Error> {
+            self.0 += samples.len();
+            Ok(())
+        }
+
+        fn finish(self) -> Result<usize, std::io::Error> {
+            Ok(self.0)
+        }
+    }
+
+    /// Runs this test binary in the role of ffmpeg.
+    fn extract_from_test_binary(args: &[&str]) -> Result<usize, DecoderError> {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            sender.send(VideoDecoderFFmpegBinary::extract_audio_stream(
+                CountingReceiver(0),
+                crate::NoProgressInfo {},
+                std::env::current_exe().unwrap(),
+                &args,
+            ))
+        });
+        receiver
+            .recv_timeout(Duration::from_secs(30))
+            .expect("reading the audio hung")
+    }
+
+    /// Not a test: the fake ffmpeg of `drains_stderr_while_reading_audio`. It writes far more than
+    /// a pipe holds to stderr before it writes any audio.
+    #[test]
+    #[ignore = "run as a child process"]
+    fn noisy_fake_ffmpeg() {
+        std::io::stderr().write_all(&vec![b'w'; 4 << 20]).unwrap();
+        std::io::stdout().write_all(&[0; 32000]).unwrap();
+    }
+
+    #[test]
+    fn drains_stderr_while_reading_audio() {
+        let samples = extract_from_test_binary(&[
+            "--exact",
+            "video_decoder::ffmpeg_binary::tests::noisy_fake_ffmpeg",
+            "--ignored",
+            "--nocapture",
+        ])
+        .unwrap();
+
+        assert!(samples >= 16000, "{samples}");
+    }
+
+    #[test]
+    fn reports_what_ffmpeg_wrote_to_stderr_when_it_fails() {
+        let error = extract_from_test_binary(&["--no-such-option"]).unwrap_err();
+
+        let chain = format!("{:#}", anyhow::Error::new(error));
+        assert!(chain.contains("no-such-option"), "{chain}");
+    }
 
     #[test]
     fn reads_metadata_when_a_stream_has_no_codec_long_name() {
