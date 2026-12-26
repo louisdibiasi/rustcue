@@ -90,7 +90,7 @@ impl fmt::Display for FileOperationErrorKind {
         match self {
             FileOperationErrorKind::FileOpen { path } => write!(f, "failed to open file '{}'", path.display()),
             FileOperationErrorKind::FileRead { path } => write!(f, "failed to read file '{}'", path.display()),
-            FileOperationErrorKind::FileWrite { path } => write!(f, "failed to read file '{}'", path.display()),
+            FileOperationErrorKind::FileWrite { path } => write!(f, "failed to write file '{}'", path.display()),
         }
     }
 }

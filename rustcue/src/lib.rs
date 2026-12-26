@@ -11,6 +11,7 @@ use std::result::Result;
 use errors::*;
 
 pub mod errors;
+pub mod folder;
 pub mod line_filter;
 mod srt_repair;
 mod text_decoding;
@@ -233,21 +234,29 @@ impl SubtitleFileHandler {
         let sub_data = read_file_to_bytes(file_path.as_ref()).map_err(|source| {
             InputSubtitleErrorKind::ReadingSubtitleFileFailed(file_path.to_path_buf()).with_source(source)
         })?;
+        Self::parse_sub_file(file_path, &sub_data, sub_encoding, sub_fps)
+    }
 
+    pub fn parse_sub_file(
+        file_path: &Path,
+        sub_data: &[u8],
+        sub_encoding: Option<&'static Encoding>,
+        sub_fps: f64,
+    ) -> Result<SubtitleFileHandler, InputSubtitleError> {
         let extension = lowercase_extension(file_path);
-        let file_format = get_subtitle_format_err(extension.as_deref(), &sub_data).map_err(|source| {
+        let file_format = get_subtitle_format_err(extension.as_deref(), sub_data).map_err(|source| {
             InputSubtitleErrorKind::UnknownSubtitleFormat(file_path.to_path_buf()).with_source(subparse_error(source))
         })?;
 
         let mut styles = Vec::new();
         let parse_result = match file_format {
-            SubtitleFormat::SubRip => text_decoding::decode(&sub_data, sub_encoding)
+            SubtitleFormat::SubRip => text_decoding::decode(sub_data, sub_encoding)
                 .and_then(|content| parse_str(file_format, &srt_repair::repair(&content), sub_fps)),
-            SubtitleFormat::SubStationAlpha => text_decoding::decode(&sub_data, sub_encoding).and_then(|content| {
+            SubtitleFormat::SubStationAlpha => text_decoding::decode(sub_data, sub_encoding).and_then(|content| {
                 styles = line_filter::ass_styles(&content);
                 parse_str(file_format, &content, sub_fps)
             }),
-            _ => parse_bytes(file_format, &sub_data, sub_encoding, sub_fps),
+            _ => parse_bytes(file_format, sub_data, sub_encoding, sub_fps),
         };
         let parsed_subtitle_data: SubtitleFile = parse_result.map_err(|source| {
             InputSubtitleErrorKind::ParsingSubtitleFailed(file_path.to_path_buf()).with_source(subparse_error(source))

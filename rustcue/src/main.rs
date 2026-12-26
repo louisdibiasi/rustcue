@@ -23,11 +23,11 @@
 
 mod console;
 
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, Command, value_parser};
 use encoding_rs::Encoding;
 use rustcue_core::{TimeDelta as AlgTimeDelta, align};
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::result::Result;
 use std::str::FromStr;
 
@@ -35,6 +35,7 @@ use subparse::timetypes::*;
 use subparse::{SubtitleEntry, SubtitleFileInterface, SubtitleFormat};
 
 use rustcue::errors::*;
+use rustcue::folder::Outcome;
 use rustcue::*;
 
 /// Does reading, parsing and nice error handling for a f64 clap parameter.
@@ -106,11 +107,17 @@ fn get_encoding(
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////
 
-struct Arguments {
-    reference_file_path: PathBuf,
-    incorrect_file_path: PathBuf,
-    output_file_path: PathBuf,
+/// Which files to work on.
+enum Job {
+    SingleFile {
+        reference: PathBuf,
+        incorrect: PathBuf,
+        output: PathBuf,
+    },
+    Folder(PathBuf),
+}
 
+struct Arguments {
     interval: i64,
 
     split_penalty: f64,
@@ -138,13 +145,20 @@ fn command() -> Command {
         .about(PKG_DESCRIPTION.unwrap_or("unknown (not compiled with cargo)"))
         .arg(Arg::new("reference-file")
             .help("Path to the reference subtitle or video file")
-            .required(true))
+            .required_unless_present("folder"))
         .arg(Arg::new("incorrect-sub-file")
             .help("Path to the incorrect subtitle file")
-            .required(true))
+            .required_unless_present("folder"))
         .arg(Arg::new("output-file-path")
             .help("Path to corrected subtitle file")
-            .required(true))
+            .required_unless_present("folder"))
+        .arg(Arg::new("folder")
+            .short('f')
+            .long("folder")
+            .value_name("folder")
+            .value_parser(value_parser!(PathBuf))
+            .conflicts_with_all(["reference-file", "incorrect-sub-file", "output-file-path"])
+            .help("Fixes all subtitles in a folder (not in its subfolders). A subtitle is compared with the video of the same name; a language may follow the name, as in movie.en.srt. The previous version of every changed file is kept as movie.en.srt.bak"))
         .arg(Arg::new("split-penalty")
             .short('p')
             .long("split-penalty")
@@ -229,15 +243,24 @@ fn print_usage() {
     println!();
     println!("    rustcue movie.mkv movie.srt movie.fixed.srt");
     println!();
+    println!("Fix all subtitles in a folder, with backups:");
+    println!();
+    println!("    rustcue --folder \"D:\\Shows\\Season 1\"");
+    println!();
     println!("{}", command().render_help());
 }
 
-fn parse_args() -> Result<Arguments, InputArgumentsError> {
+fn parse_args() -> Result<(Job, Arguments), InputArgumentsError> {
     let matches = command().get_matches();
 
-    let reference_file_path: PathBuf = matches.get_one::<String>("reference-file").unwrap().into();
-    let incorrect_file_path: PathBuf = matches.get_one::<String>("incorrect-sub-file").unwrap().into();
-    let output_file_path: PathBuf = matches.get_one::<String>("output-file-path").unwrap().into();
+    let job = match matches.get_one::<PathBuf>("folder") {
+        Some(folder) => Job::Folder(folder.clone()),
+        None => Job::SingleFile {
+            reference: matches.get_one::<String>("reference-file").unwrap().into(),
+            incorrect: matches.get_one::<String>("incorrect-sub-file").unwrap().into(),
+            output: matches.get_one::<String>("output-file-path").unwrap().into(),
+        },
+    };
 
     let interval: i64 = unpack_clap_number_i64(&matches, "interval")?;
     if interval < 1 {
@@ -270,10 +293,7 @@ fn parse_args() -> Result<Arguments, InputArgumentsError> {
 
     let no_split_mode: bool = matches.get_flag("no-split");
 
-    Ok(Arguments {
-        reference_file_path,
-        incorrect_file_path,
-        output_file_path,
+    let args = Arguments {
         interval,
         split_penalty,
         sub_fps_ref: unpack_clap_number_f64(&matches, "sub-fps-ref")?,
@@ -290,25 +310,23 @@ fn parse_args() -> Result<Arguments, InputArgumentsError> {
             Some(speed_optimization)
         },
         audio_index: unpack_optional_clap_number_usize(&matches, "audio-index")?,
-    })
+    };
+    Ok((job, args))
 }
 
-fn prepare_reference_file(args: &Arguments) -> anyhow::Result<InputFileHandler> {
-    if !is_subtitle_path(&args.reference_file_path) {
+fn prepare_reference_file(path: &Path, args: &Arguments) -> anyhow::Result<InputFileHandler> {
+    if !is_subtitle_path(path) {
         video_decoder::check_tools()?;
     }
 
     let mut ref_file = InputFileHandler::open(
-        &args.reference_file_path,
+        path,
         args.audio_index,
         args.encoding_ref,
         args.sub_fps_ref,
         ProgressInfo::new(
             500,
-            Some(format!(
-                "extracting audio from reference file '{}'...",
-                args.reference_file_path.display()
-            )),
+            Some(format!("extracting audio from reference file '{}'...", path.display())),
         ),
     )?;
 
@@ -320,11 +338,87 @@ fn prepare_reference_file(args: &Arguments) -> anyhow::Result<InputFileHandler> 
 // //////////////////////////////////////////////////////////////////////////////////////////////////
 
 fn run() -> anyhow::Result<()> {
-    let args = parse_args()?;
+    let (job, args) = parse_args()?;
+    match job {
+        Job::SingleFile {
+            reference,
+            incorrect,
+            output,
+        } => sync_file(&reference, &incorrect, &output, &args),
+        Job::Folder(folder) => sync_folder(&folder, &args),
+    }
+}
 
-    if args.incorrect_file_path.eq(OsStr::new("_")) {
+fn sync_folder(folder: &Path, args: &Arguments) -> anyhow::Result<()> {
+    let plan = folder::plan(&folder::list_files(folder)?);
+
+    let outcomes = folder::sync_all(
+        &plan,
+        |video| {
+            println!();
+            let reference = prepare_reference_file(video, args)?;
+            anyhow::ensure!(
+                !reference.timespans().is_empty(),
+                "found no speech in '{}'",
+                video.display()
+            );
+            Ok(reference)
+        },
+        |video, reference, subtitle, original| {
+            println!();
+            let inc_file =
+                SubtitleFileHandler::parse_sub_file(subtitle, original, args.encoding_inc, args.sub_fps_inc)?;
+            anyhow::ensure!(
+                !inc_file.timespans().is_empty(),
+                "'{}' has no subtitle lines",
+                subtitle.display()
+            );
+            synchronize(video, reference, subtitle, inc_file, args)
+        },
+    );
+
+    println!();
+    println!("Results:");
+    let (mut synced, mut unchanged, mut failed) = (0, 0, 0);
+    for (subtitle, outcome) in &outcomes {
+        match outcome {
+            Outcome::Synced { backup } => {
+                synced += 1;
+                println!("  synced    {} (backup: {})", subtitle.display(), backup.display());
+            }
+            Outcome::Unchanged => {
+                unchanged += 1;
+                println!("  unchanged {}", subtitle.display());
+            }
+            Outcome::Failed(error) => {
+                failed += 1;
+                println!("  failed    {}: {error:#}", subtitle.display());
+            }
+        }
+    }
+    for skipped in &plan.skipped {
+        println!("  skipped   {}: {}", skipped.subtitle.display(), skipped.reason);
+    }
+    println!();
+    println!(
+        "{synced} synced, {unchanged} unchanged, {failed} failed, {} skipped",
+        plan.skipped.len()
+    );
+    println!();
+
+    anyhow::ensure!(failed == 0, "{failed} of {} subtitle files failed", outcomes.len());
+    Ok(())
+}
+
+fn sync_file(
+    reference_file_path: &Path,
+    incorrect_file_path: &Path,
+    output_file_path: &Path,
+    args: &Arguments,
+) -> anyhow::Result<()> {
+    if incorrect_file_path.eq(OsStr::new("_")) {
         // DEBUG MODE FOR REFERENCE FILE WAS ACTIVATED
-        let ref_file = prepare_reference_file(&args)?;
+        let ref_file = prepare_reference_file(reference_file_path, args)?;
 
         println!("input file path was given as '_'");
         println!("the output file is a .srt file only containing timing information from the reference file");
@@ -343,7 +437,7 @@ fn run() -> anyhow::Result<()> {
             .map_err(|source| TopLevelErrorKind::FailedToInstantiateSubtitleFile.with_source(subparse_error(source)))?;
 
         write_data_to_file(
-            &args.output_file_path,
+            output_file_path,
             debug_file.to_data().unwrap(), // error handling
         )?;
 
@@ -351,25 +445,40 @@ fn run() -> anyhow::Result<()> {
     }
 
     // open incorrect file before reference file before so that incorrect-file-not-found-errors are not displayed after the long audio extraction
-    let inc_file =
-        SubtitleFileHandler::open_sub_file(args.incorrect_file_path.as_path(), args.encoding_inc, args.sub_fps_inc)?;
+    let inc_file = SubtitleFileHandler::open_sub_file(incorrect_file_path, args.encoding_inc, args.sub_fps_inc)?;
 
-    let ref_file = prepare_reference_file(&args)?;
+    let ref_file = prepare_reference_file(reference_file_path, args)?;
 
     let output_file_format = inc_file.file_format();
 
     // this program internally stores the files in a non-destructable way (so
     // formatting is preserved) but has no abilty to convert between formats
-    let output_extension = lowercase_extension(&args.output_file_path);
+    let output_extension = lowercase_extension(output_file_path);
     if !subparse::is_valid_extension_for_subtitle_format(output_extension.as_deref(), output_file_format) {
         return Err(TopLevelErrorKind::FileFormatMismatch {
-            input_file_path: args.incorrect_file_path,
-            output_file_path: args.output_file_path,
+            input_file_path: incorrect_file_path.to_path_buf(),
+            output_file_path: output_file_path.to_path_buf(),
             input_file_format: inc_file.file_format(),
         }
         .into_error()
         .into());
     }
+
+    let data = synchronize(reference_file_path, &ref_file, incorrect_file_path, inc_file, args)?;
+    write_data_to_file(output_file_path, data)?;
+
+    Ok(())
+}
+
+/// Returns the content of the incorrect file with corrected timing.
+fn synchronize(
+    reference_file_path: &Path,
+    ref_file: &InputFileHandler,
+    incorrect_file_path: &Path,
+    inc_file: SubtitleFileHandler,
+    args: &Arguments,
+) -> anyhow::Result<Vec<u8>> {
+    let output_file_format = inc_file.file_format();
 
     let (inc_mask, ref_mask) = if args.match_all_lines {
         (
@@ -430,8 +539,8 @@ fn run() -> anyhow::Result<()> {
 
     let align_start_msg = format!(
         "synchronizing '{}' to reference file '{}'...",
-        args.incorrect_file_path.display(),
-        args.reference_file_path.display()
+        incorrect_file_path.display(),
+        reference_file_path.display()
     );
     let alg_deltas;
     if args.no_split_mode {
@@ -551,20 +660,16 @@ fn run() -> anyhow::Result<()> {
         .map(|timespan| SubtitleEntry::from(timespan))
         .collect();
 
-    // write corrected files
     let mut correct_file = inc_file.into_subtitle_file();
     correct_file
         .update_subtitle_entries(&shifted_timespans)
         .map_err(|source| TopLevelErrorKind::FailedToUpdateSubtitle.with_source(subparse_error(source)))?;
 
-    write_data_to_file(
-        &args.output_file_path,
-        correct_file
-            .to_data()
-            .map_err(|source| TopLevelErrorKind::FailedToGenerateSubtitleData.with_source(subparse_error(source)))?,
-    )?;
+    let data = correct_file
+        .to_data()
+        .map_err(|source| TopLevelErrorKind::FailedToGenerateSubtitleData.with_source(subparse_error(source)))?;
 
-    Ok(())
+    Ok(data)
 }
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////

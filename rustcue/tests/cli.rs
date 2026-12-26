@@ -363,3 +363,126 @@ fn matches_every_line_when_nothing_else_would_be_left() {
 
     assert_eq!(fs::read_to_string(&output_path).unwrap(), lyrics(0));
 }
+
+fn sync_folder(folder: &Path, ffmpeg: Option<&Path>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rustcue"));
+    if let Some(program) = ffmpeg {
+        command.env("RUSTCUE_FFMPEG_PATH", program);
+        command.env("RUSTCUE_FFPROBE_PATH", program);
+    }
+    command
+        .arg("--folder")
+        .arg(folder)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn folder_sync_reports_every_failure_and_leaves_the_files_alone() {
+    let scratch = Scratch::new("folder-failures");
+    for name in ["a.mkv", "b.mkv"] {
+        scratch.file(name, "not a video");
+    }
+    let subtitles = ["a.en.srt", "b.srt", "other.srt"].map(|name| scratch.file(name, TWO_CUE_REFERENCE));
+
+    // rustcue itself stands in for ffmpeg: it can be started, but it cannot read videos
+    let output = sync_folder(&scratch.0, Some(Path::new(env!("CARGO_BIN_EXE_rustcue"))));
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("0 synced, 0 unchanged, 2 failed, 1 skipped"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("no video with this name"), "{stdout}");
+    for subtitle in subtitles {
+        assert_eq!(fs::read_to_string(subtitle).unwrap(), TWO_CUE_REFERENCE);
+    }
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 5);
+}
+
+#[test]
+fn folder_sync_reports_an_ambiguous_pair_without_attempting_it() {
+    let scratch = Scratch::new("folder-ambiguous");
+    scratch.file("movie.mkv", "unused");
+    scratch.file("movie.mp4", "unused");
+    let subtitle = scratch.file("movie.en.srt", TWO_CUE_REFERENCE);
+    let output = sync_folder(&scratch.0, None);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("fits several videos"), "{stdout}");
+    assert!(
+        stdout.contains("0 synced, 0 unchanged, 0 failed, 1 skipped"),
+        "{stdout}"
+    );
+    assert_eq!(fs::read_to_string(subtitle).unwrap(), TWO_CUE_REFERENCE);
+}
+
+#[test]
+fn folder_cannot_be_combined_with_file_arguments() {
+    let file = Path::new("a.srt");
+    let output = rustcue(&[file, file, file], &["--folder", "."]);
+    assert_eq!(output.status.code(), Some(2));
+}
+
+/// A mono 16-bit WAV file with a buzzing, speech-like sound at the given times.
+fn wav_with_speech(speech: &[(u32, u32)], seconds: u32) -> Vec<u8> {
+    const RATE: u32 = 8000;
+    let samples = (0..seconds * RATE).flat_map(|i| {
+        let time = f64::from(i) / f64::from(RATE);
+        let is_speech = speech
+            .iter()
+            .any(|&(start, end)| (f64::from(start)..f64::from(end)).contains(&time));
+        let voice: f64 = (1..=20)
+            .map(|harmonic| (std::f64::consts::TAU * 140. * f64::from(harmonic) * time).sin() / f64::from(harmonic))
+            .sum();
+        let loudness = 0.6 + 0.4 * (std::f64::consts::TAU * 4. * time).sin();
+        let sample = if is_speech { voice * loudness * 9000. } else { 0. };
+        (sample as i16).to_le_bytes()
+    });
+    let data: Vec<u8> = samples.collect();
+
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + data.len() as u32).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend([1_u16, 1].iter().flat_map(|value| value.to_le_bytes()));
+    wav.extend([RATE, RATE * 2].iter().flat_map(|value| value.to_le_bytes()));
+    wav.extend([2_u16, 16].iter().flat_map(|value| value.to_le_bytes()));
+    wav.extend(b"data");
+    wav.extend((data.len() as u32).to_le_bytes());
+    wav.extend(data);
+    wav
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn folder_sync_fixes_subtitles_and_keeps_the_true_original() {
+    let starts = [10, 17, 31, 40, 58, 66, 85];
+    let late: Vec<(u32, &str)> = starts.iter().map(|start| (start + 5, "Where were you?")).collect();
+    let speech: Vec<(u32, u32)> = starts.iter().map(|start| (*start, start + 2)).collect();
+    let late = srt(&late);
+    let scratch = Scratch::new("folder-sync");
+    // FFmpeg probes the generated WAV contents regardless of the video extension.
+    fs::write(scratch.path("show.mkv"), wav_with_speech(&speech, 100)).unwrap();
+    let subtitle = scratch.file("show.en.srt", &late);
+    scratch.file("broken.mkv", "not a video");
+    let broken = scratch.file("broken.srt", &late);
+
+    let output = sync_folder(&scratch.0, None);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("1 synced, 0 unchanged, 1 failed, 0 skipped"),
+        "{stdout}"
+    );
+    assert_eq!(fs::read(scratch.path("show.en.srt.bak")).unwrap(), late.as_bytes());
+    assert_eq!(fs::read(&broken).unwrap(), late.as_bytes());
+    let aligned = fs::read_to_string(&subtitle).unwrap();
+    let first_line_start = &aligned.lines().nth(1).unwrap()[..12];
+    assert!(
+        ("00:00:09,800".."00:00:10,200").contains(&first_line_start),
+        "{first_line_start}"
+    );
+}
