@@ -27,14 +27,11 @@
 )]
 #![allow(unknown_lints)] // for clippy
 
-//! `alass` takes two timespan arrays (e.g. from two subtitle files) and
+//! `rustcue-core` takes two timespan arrays (e.g. from two subtitle files) and
 //! tries to align the `incorrect` subtitles
 //! to the `reference` subtitle. It automatically fixes offsets and
 //! introduces/removes breaks between subtitles in the `incorrect`
 //! subtitle to achive the best alignment.
-
-#[cfg(test)]
-extern crate rand;
 
 mod alass;
 mod rating_type;
@@ -235,8 +232,7 @@ fn get_nosplit_rating_iter(
 mod tests {
     use super::*;
     use crate::{prepare_time_spans, TimePoint};
-    use rand;
-    use rand::RngCore;
+    use rand::Rng;
 
     /// Some special time span sequences.
     fn predefined_time_spans() -> Vec<Vec<TimeSpan>> {
@@ -259,7 +255,7 @@ mod tests {
 
     /// Generate random time span sequences
     fn generate_random_time_spans() -> Vec<TimeSpan> {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
 
         let len: usize = (rng.next_u32() % 400) as usize;
         let mut v = Vec::with_capacity(len);

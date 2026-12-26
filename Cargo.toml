@@ -1,9 +1,6 @@
 [workspace]
-
-members = [
-    "alass-core",
-    "alass-cli"
-]
+members = ["rustcue-core", "rustcue"]
+resolver = "3"
 
 [profile.release]
 lto = true

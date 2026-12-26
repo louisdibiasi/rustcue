@@ -1,7 +1,6 @@
-use alass_core::{TimeDelta as AlgTimeDelta, TimePoint as AlgTimePoint, TimeSpan as AlgTimeSpan};
 use encoding_rs::Encoding;
-use failure::ResultExt;
-use pbr::ProgressBar;
+use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
+use rustcue_core::{TimeDelta as AlgTimeDelta, TimePoint as AlgTimePoint, TimeSpan as AlgTimeSpan};
 use std::cmp::{max, min};
 use std::ffi::OsStr;
 use std::fs::File;
@@ -15,7 +14,7 @@ pub mod errors;
 pub mod video_decoder;
 
 use subparse::timetypes::*;
-use subparse::{get_subtitle_format_err, parse_bytes, SubtitleFile};
+use subparse::{SubtitleFile, get_subtitle_format_err, parse_bytes};
 
 pub const PKG_VERSION: Option<&'static str> = option_env!("CARGO_PKG_VERSION");
 pub const PKG_NAME: Option<&'static str> = option_env!("CARGO_PKG_NAME");
@@ -29,7 +28,7 @@ pub enum VideoFileFormat {
 
 pub struct NoProgressInfo {}
 
-impl alass_core::ProgressHandler for NoProgressInfo {
+impl rustcue_core::ProgressHandler for NoProgressInfo {
     fn init(&mut self, _steps: i64) {}
     fn inc(&mut self) {}
     fn finish(&mut self) {}
@@ -45,7 +44,7 @@ pub struct ProgressInfo {
     init_msg: Option<String>,
     prescaler: i64,
     counter: i64,
-    progress_bar: Option<ProgressBar<std::io::Stdout>>,
+    progress_bar: Option<ProgressBar>,
 }
 
 impl ProgressInfo {
@@ -61,26 +60,31 @@ impl ProgressInfo {
 
 impl ProgressInfo {
     fn init(&mut self, steps: i64) {
-        self.progress_bar = Some(ProgressBar::new((steps / self.prescaler) as u64));
         if let Some(init_msg) = &self.init_msg {
             println!("{}", init_msg);
         }
+        let style = ProgressStyle::with_template("{pos} / {len} [{wide_bar}] {percent}% {per_sec} {eta}")
+            .expect("valid progress template");
+        self.progress_bar = Some(
+            ProgressBar::with_draw_target(Some((steps / self.prescaler) as u64), ProgressDrawTarget::stdout())
+                .with_style(style),
+        );
     }
 
     fn inc(&mut self) {
         self.counter = self.counter + 1;
         if self.counter == self.prescaler {
-            self.progress_bar.as_mut().unwrap().inc();
+            self.progress_bar.as_ref().unwrap().inc(1);
             self.counter = 0;
         }
     }
 
     fn finish(&mut self) {
-        self.progress_bar.as_mut().unwrap().finish_println("\n");
+        self.progress_bar.as_ref().unwrap().finish();
     }
 }
 
-impl alass_core::ProgressHandler for ProgressInfo {
+impl rustcue_core::ProgressHandler for ProgressInfo {
     fn init(&mut self, steps: i64) {
         self.init(steps)
     }
@@ -105,23 +109,34 @@ impl video_decoder::ProgressHandler for ProgressInfo {
 }
 
 pub fn read_file_to_bytes(path: &Path) -> std::result::Result<Vec<u8>, FileOperationError> {
-    let mut file = File::open(path).with_context(|_| FileOperationErrorKind::FileOpen {
-        path: path.to_path_buf(),
+    let mut file = File::open(path).map_err(|source| {
+        FileOperationErrorKind::FileOpen {
+            path: path.to_path_buf(),
+        }
+        .with_source(source)
     })?;
     let mut v = Vec::new();
-    file.read_to_end(&mut v)
-        .with_context(|_| FileOperationErrorKind::FileRead {
+    file.read_to_end(&mut v).map_err(|source| {
+        FileOperationErrorKind::FileRead {
             path: path.to_path_buf(),
-        })?;
+        }
+        .with_source(source)
+    })?;
     Ok(v)
 }
 
 pub fn write_data_to_file(path: &Path, d: Vec<u8>) -> std::result::Result<(), FileOperationError> {
-    let mut file = File::create(path).with_context(|_| FileOperationErrorKind::FileOpen {
-        path: path.to_path_buf(),
+    let mut file = File::create(path).map_err(|source| {
+        FileOperationErrorKind::FileOpen {
+            path: path.to_path_buf(),
+        }
+        .with_source(source)
     })?;
-    file.write_all(&d).with_context(|_| FileOperationErrorKind::FileWrite {
-        path: path.to_path_buf(),
+    file.write_all(&d).map_err(|source| {
+        FileOperationErrorKind::FileWrite {
+            path: path.to_path_buf(),
+        }
+        .with_source(source)
     })?;
     Ok(())
 }
@@ -197,18 +212,26 @@ impl SubtitleFileHandler {
         sub_encoding: Option<&'static Encoding>,
         sub_fps: f64,
     ) -> Result<SubtitleFileHandler, InputSubtitleError> {
-        let sub_data = read_file_to_bytes(file_path.as_ref())
-            .with_context(|_| InputSubtitleErrorKind::ReadingSubtitleFileFailed(file_path.to_path_buf()))?;
+        let sub_data = read_file_to_bytes(file_path.as_ref()).map_err(|source| {
+            InputSubtitleErrorKind::ReadingSubtitleFileFailed(file_path.to_path_buf()).with_source(source)
+        })?;
 
-        let file_format = get_subtitle_format_err(file_path.extension(), &sub_data)
-            .with_context(|_| InputSubtitleErrorKind::UnknownSubtitleFormat(file_path.to_path_buf()))?;
+        let file_format = get_subtitle_format_err(file_path.extension(), &sub_data).map_err(|source| {
+            InputSubtitleErrorKind::UnknownSubtitleFormat(file_path.to_path_buf()).with_source(subparse_error(source))
+        })?;
 
-        let parsed_subtitle_data: SubtitleFile = parse_bytes(file_format, &sub_data, sub_encoding, sub_fps)
-            .with_context(|_| InputSubtitleErrorKind::ParsingSubtitleFailed(file_path.to_path_buf()))?;
+        let parsed_subtitle_data: SubtitleFile =
+            parse_bytes(file_format, &sub_data, sub_encoding, sub_fps).map_err(|source| {
+                InputSubtitleErrorKind::ParsingSubtitleFailed(file_path.to_path_buf())
+                    .with_source(subparse_error(source))
+            })?;
 
         let subparse_timespans: Vec<subparse::timetypes::TimeSpan> = parsed_subtitle_data
             .get_subtitle_entries()
-            .with_context(|_| InputSubtitleErrorKind::RetreivingSubtitleLinesFailed(file_path.to_path_buf()))?
+            .map_err(|source| {
+                InputSubtitleErrorKind::RetreivingSubtitleLinesFailed(file_path.to_path_buf())
+                    .with_source(subparse_error(source))
+            })?
             .into_iter()
             .map(|subentry| subentry.timespan)
             .map(|timespan: subparse::timetypes::TimeSpan| {
@@ -239,7 +262,7 @@ impl SubtitleFileHandler {
 pub struct VideoFileHandler {
     //video_file_format: VideoFileFormat,
     subparse_timespans: Vec<subparse::timetypes::TimeSpan>,
-    //aligner_timespans: Vec<alass_core::TimeSpan>,
+    //aligner_timespans: Vec<rustcue_core::TimeSpan>,
 }
 
 impl VideoFileHandler {
@@ -292,10 +315,14 @@ impl VideoFileHandler {
 
         let chunk_processor = video_decoder::ChunkedAudioReceiver::new(80, vad_processor);
 
-        let vad_buffer = video_decoder::VideoDecoder::decode(file_path, audio_index, chunk_processor, video_decode_progress)
-            .with_context(|_| InputVideoErrorKind::FailedToDecode {
-                path: PathBuf::from(file_path),
-            })?;
+        let vad_buffer =
+            video_decoder::VideoDecoder::decode(file_path, audio_index, chunk_processor, video_decode_progress)
+                .map_err(|source| {
+                    InputVideoErrorKind::FailedToDecode {
+                        path: PathBuf::from(file_path),
+                    }
+                    .with_source(source)
+                })?;
 
         let mut voice_segments: Vec<(i64, i64)> = Vec::new();
         let mut voice_segment_start: i64 = 0;
@@ -369,13 +396,17 @@ impl InputFileHandler {
             if extension == Some(OsStr::new(subtitle_ending)) {
                 return Ok(SubtitleFileHandler::open_sub_file(file_path, sub_encoding, sub_fps)
                     .map(|v| InputFileHandler::Subtitle(v))
-                    .with_context(|_| InputFileErrorKind::SubtitleFile(file_path.to_path_buf()))?);
+                    .map_err(|source| {
+                        InputFileErrorKind::SubtitleFile(file_path.to_path_buf()).with_source(source)
+                    })?);
             }
         }
 
-        return Ok(VideoFileHandler::open_video_file(file_path, audio_index, video_decode_progress)
-            .map(|v| InputFileHandler::Video(v))
-            .with_context(|_| InputFileErrorKind::VideoFile(file_path.to_path_buf()))?);
+        return Ok(
+            VideoFileHandler::open_video_file(file_path, audio_index, video_decode_progress)
+                .map(|v| InputFileHandler::Video(v))
+                .map_err(|source| InputFileErrorKind::VideoFile(file_path.to_path_buf()).with_source(source))?,
+        );
     }
 
     pub fn into_subtitle_file(self) -> Option<SubtitleFile> {
@@ -400,17 +431,17 @@ impl InputFileHandler {
 }
 
 pub fn guess_fps_ratio(
-    ref_spans: &[alass_core::TimeSpan],
-    in_spans: &[alass_core::TimeSpan],
+    ref_spans: &[rustcue_core::TimeSpan],
+    in_spans: &[rustcue_core::TimeSpan],
     ratios: &[f64],
-    mut progress_handler: impl alass_core::ProgressHandler,
-) -> (Option<usize>, alass_core::TimeDelta) {
+    mut progress_handler: impl rustcue_core::ProgressHandler,
+) -> (Option<usize>, rustcue_core::TimeDelta) {
     progress_handler.init(ratios.len() as i64);
-    let (delta, score) = alass_core::align_nosplit(
+    let (delta, score) = rustcue_core::align_nosplit(
         ref_spans,
         in_spans,
-        alass_core::overlap_scoring,
-        alass_core::NoProgressHandler,
+        rustcue_core::overlap_scoring,
+        rustcue_core::NoProgressHandler,
     );
     progress_handler.inc();
 
@@ -420,14 +451,14 @@ pub fn guess_fps_ratio(
     let (mut opt_idx, mut opt_delta, mut opt_score) = (None, delta, score);
 
     for (scale_factor_idx, scaling_factor) in ratios.iter().cloned().enumerate() {
-        let stretched_in_spans: Vec<alass_core::TimeSpan> =
+        let stretched_in_spans: Vec<rustcue_core::TimeSpan> =
             in_spans.iter().map(|ts| ts.scaled(scaling_factor)).collect();
 
-        let (delta, score) = alass_core::align_nosplit(
+        let (delta, score) = rustcue_core::align_nosplit(
             ref_spans,
             &stretched_in_spans,
-            alass_core::overlap_scoring,
-            alass_core::NoProgressHandler,
+            rustcue_core::overlap_scoring,
+            rustcue_core::NoProgressHandler,
         );
         progress_handler.inc();
 
@@ -445,7 +476,7 @@ pub fn guess_fps_ratio(
     (opt_idx, opt_delta)
 }
 
-pub fn print_error_chain(error: failure::Error) {
+pub fn print_error_chain(error: anyhow::Error) {
     let show_bt_opt = std::env::vars()
         .find(|(key, _)| key == "RUST_BACKTRACE")
         .map(|(_, value)| value);
@@ -456,13 +487,8 @@ pub fn print_error_chain(error: failure::Error) {
         println!("stack trace: {}", error.backtrace());
     }
 
-    for cause in error.as_fail().iter_causes() {
+    for cause in error.chain().skip(1) {
         println!("caused by: {}", cause);
-        if show_bt {
-            if let Some(backtrace) = cause.backtrace() {
-                println!("stack trace: {}", backtrace);
-            }
-        }
     }
 
     if !show_bt {

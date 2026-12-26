@@ -1,4 +1,3 @@
-use failure::{Backtrace, Context, Fail, ResultExt};
 use std::ffi::OsString;
 use std::fmt;
 use std::io::Read;
@@ -56,7 +55,7 @@ struct Metadata {
 
 define_error!(DecoderError, DecoderErrorKind);
 
-#[derive(Debug, Fail)]
+#[derive(Debug)]
 pub enum DecoderErrorKind {
     FailedToDecodeVideoStreamInfo,
     ExtractingMetadataFailed {
@@ -191,17 +190,19 @@ impl VideoDecoderFFmpegBinary {
             OsString::from(file_path.as_ref()),
         ];
 
-        let ffprobe_path: PathBuf = std::env::var_os("ALASS_FFPROBE_PATH")
-            .unwrap_or(OsString::from("ffprobe"))
+        let ffprobe_path: PathBuf = std::env::var_os("RUSTCUE_FFPROBE_PATH")
+            .or_else(|| std::env::var_os("ALASS_FFPROBE_PATH"))
+            .unwrap_or_else(|| OsString::from("ffprobe"))
             .into();
 
         let metadata: Metadata =
-            Self::get_metadata(file_path_buf.clone(), ffprobe_path.clone(), &args).with_context(|_| {
+            Self::get_metadata(file_path_buf.clone(), ffprobe_path.clone(), &args).map_err(|source| {
                 DecoderErrorKind::ExtractingMetadataFailed {
                     file_path: file_path_buf.clone(),
                     cmd_path: ffprobe_path.clone(),
                     args: args,
                 }
+                .with_source(source)
             })?;
 
         let mut audio_streams = metadata
@@ -210,10 +211,8 @@ impl VideoDecoderFFmpegBinary {
             .filter(|s| s.codec_type == CodecType::Audio && s.channels.is_some());
 
         let best_stream_opt = match audio_index {
-            None => audio_streams
-                .min_by_key(|s| s.channels.unwrap()),
-            Some(ai) => audio_streams
-                .find(|s| s.index == ai)
+            None => audio_streams.min_by_key(|s| s.channels.unwrap()),
+            Some(ai) => audio_streams.find(|s| s.index == ai),
         };
 
         let best_stream: Stream;
@@ -222,12 +221,13 @@ impl VideoDecoderFFmpegBinary {
             None => {
                 return Err(DecoderError::from(DecoderErrorKind::NoAudioStream {
                     path: file_path.as_ref().into(),
-                }))
+                }));
             }
         }
 
-        let ffmpeg_path: PathBuf = std::env::var_os("ALASS_FFMPEG_PATH")
-            .unwrap_or(OsString::from("ffmpeg"))
+        let ffmpeg_path: PathBuf = std::env::var_os("RUSTCUE_FFMPEG_PATH")
+            .or_else(|| std::env::var_os("ALASS_FFMPEG_PATH"))
+            .unwrap_or_else(|| OsString::from("ffmpeg"))
             .into();
 
         let args: Vec<OsString> = vec![
@@ -268,17 +268,20 @@ impl VideoDecoderFFmpegBinary {
 
         let duration = duration_str
             .parse::<f64>()
-            .with_context(|_| DecoderErrorKind::FailedToParseDuration { s: duration_str })?;
+            .map_err(|source| DecoderErrorKind::FailedToParseDuration { s: duration_str }.with_source(source))?;
 
         let num_samples: i64 = (duration * 8000.0) as i64 / PROGRESS_PRESCALER;
 
         progress_handler.init(num_samples);
 
         return Self::extract_audio_stream(receiver, progress_handler, ffmpeg_path.clone(), &args)
-            .with_context(|_| DecoderErrorKind::FailedExtractingAudio {
-                file_path: file_path_buf.clone(),
-                cmd_path: ffmpeg_path.clone(),
-                args: args,
+            .map_err(|source| {
+                DecoderErrorKind::FailedExtractingAudio {
+                    file_path: file_path_buf.clone(),
+                    cmd_path: ffmpeg_path.clone(),
+                    args: args,
+                }
+                .with_source(source)
             })?
             .into_ok();
     }
@@ -295,9 +298,12 @@ impl VideoDecoderFFmpegBinary {
             .stderr(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .with_context(|_| DecoderErrorKind::FailedSpawningSubprocess {
-                path: ffmpeg_path.clone(),
-                args: args.to_vec(),
+            .map_err(|source| {
+                DecoderErrorKind::FailedSpawningSubprocess {
+                    path: ffmpeg_path.clone(),
+                    args: args.to_vec(),
+                }
+                .with_source(source)
             })?;
 
         let mut stdout: ChildStdout = ffmpeg_process.stdout.take().unwrap();
@@ -320,26 +326,31 @@ impl VideoDecoderFFmpegBinary {
             //  -> too high: slows down computaton because ffmpeg has to wait for this process to read
             //std::thread::sleep(Duration::from_nanos(1000));
 
-            let read_bytes = stdout.read(&mut data).with_context(|_| DecoderErrorKind::ReadError)?;
+            let read_bytes = stdout
+                .read(&mut data)
+                .map_err(|source| DecoderErrorKind::ReadError.with_source(source))?;
             //println!("{}", read_bytes);
 
             if read_bytes == 0 {
                 match ffmpeg_process
                     .wait()
-                    .with_context(|_| DecoderErrorKind::WaitingForProcessFailed {
-                        cmd_path: ffmpeg_path.clone(),
+                    .map_err(|source| {
+                        DecoderErrorKind::WaitingForProcessFailed {
+                            cmd_path: ffmpeg_path.clone(),
+                        }
+                        .with_source(source)
                     })?
                     .code()
                 {
                     Some(0) => {
                         receiver
                             .push_samples(&data2)
-                            .with_context(|_| DecoderErrorKind::AudioSegmentProcessingFailed)?;
+                            .map_err(|source| DecoderErrorKind::AudioSegmentProcessingFailed.with_source(source))?;
                         data2.clear();
                         progress_handler.finish();
                         return Ok(receiver
                             .finish()
-                            .with_context(|_| DecoderErrorKind::AudioSegmentProcessingFailed)?);
+                            .map_err(|source| DecoderErrorKind::AudioSegmentProcessingFailed.with_source(source))?);
                     }
                     code @ Some(_) | code @ None => {
                         let error_code_err: DecoderErrorKind = DecoderErrorKind::ProcessErrorCode {
@@ -352,18 +363,15 @@ impl VideoDecoderFFmpegBinary {
                             .stderr
                             .unwrap()
                             .read_to_end(&mut stderr_data)
-                            .with_context(|_| DecoderErrorKind::ReadError)?;
+                            .map_err(|source| DecoderErrorKind::ReadError.with_source(source))?;
 
                         let stderr_str: String = String::from_utf8_lossy(&stderr_data).into();
 
                         if stderr_str.is_empty() {
                             return Err(error_code_err.into());
                         } else {
-                            return Err(DecoderError::from(DecoderErrorKind::ProcessErrorMessage {
-                                msg: stderr_str,
-                            }))
-                            .with_context(|_| error_code_err)
-                            .map_err(|x| DecoderError::from(x));
+                            return Err(error_code_err
+                                .with_source(DecoderErrorKind::ProcessErrorMessage { msg: stderr_str }.into_error()));
                         }
                     }
                 }
@@ -377,7 +385,7 @@ impl VideoDecoderFFmpegBinary {
                         let sample = byteorder::LittleEndian::read_i16(&two_bytes);
                         receiver
                             .push_samples(&[sample])
-                            .with_context(|_| DecoderErrorKind::AudioSegmentProcessingFailed)?;
+                            .map_err(|source| DecoderErrorKind::AudioSegmentProcessingFailed.with_source(source))?;
 
                         if progress_prescaler_counter == PROGRESS_PRESCALER {
                             progress_handler.inc();
@@ -405,9 +413,12 @@ impl VideoDecoderFFmpegBinary {
             .stderr(Stdio::piped())
             .stdout(Stdio::piped())
             .output()
-            .with_context(|_| DecoderErrorKind::FailedSpawningSubprocess {
-                path: ffprobe_path.clone(),
-                args: args.to_vec(),
+            .map_err(|source| {
+                DecoderErrorKind::FailedSpawningSubprocess {
+                    path: ffprobe_path.clone(),
+                    args: args.to_vec(),
+                }
+                .with_source(source)
             })?;
 
         if !ffprobe_process.status.success() {
@@ -424,19 +435,15 @@ impl VideoDecoderFFmpegBinary {
             if stderr.is_empty() {
                 return Err(DecoderError::from(err));
             } else {
-                return Err(DecoderError::from(DecoderErrorKind::ProcessErrorMessage {
-                    msg: stderr,
-                }))
-                .with_context(|_| err)
-                .map_err(|x| DecoderError::from(x));
+                return Err(err.with_source(DecoderErrorKind::ProcessErrorMessage { msg: stderr }.into_error()));
             }
         }
 
-        let stdout =
-            from_utf8(&ffprobe_process.stdout).with_context(|_| DecoderErrorKind::FailedToDecodeVideoStreamInfo)?;
+        let stdout = from_utf8(&ffprobe_process.stdout)
+            .map_err(|source| DecoderErrorKind::FailedToDecodeVideoStreamInfo.with_source(source))?;
 
         let metadata: Metadata = serde_json::from_str(stdout)
-            .with_context(|_| DecoderErrorKind::DeserializingMetadataFailed { path: file_path })?;
+            .map_err(|source| DecoderErrorKind::DeserializingMetadataFailed { path: file_path }.with_source(source))?;
 
         Ok(metadata)
     }

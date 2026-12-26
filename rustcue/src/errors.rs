@@ -15,7 +15,6 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-use failure::{Backtrace, Context, Fail};
 use std::fmt;
 use std::path::PathBuf;
 use subparse::SubtitleFormat;
@@ -23,58 +22,38 @@ use subparse::SubtitleFormat;
 #[macro_export]
 macro_rules! define_error {
     ($error:ident, $errorKind:ident) => {
-        #[derive(Debug)]
+        #[derive(Debug, thiserror::Error)]
+        #[error("{kind}")]
         pub struct $error {
-            inner: Context<$errorKind>,
-        }
-
-        impl Fail for $error {
-            fn name(&self) -> Option<&str> {
-                self.inner.name()
-            }
-
-            fn cause(&self) -> Option<&dyn Fail> {
-                self.inner.cause()
-            }
-
-            fn backtrace(&self) -> Option<&Backtrace> {
-                self.inner.backtrace()
-            }
-        }
-
-        impl fmt::Display for $error {
-            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                fmt::Display::fmt(&self.inner, f)
-            }
+            kind: $errorKind,
+            #[source]
+            source: Option<anyhow::Error>,
         }
 
         #[allow(dead_code)]
         impl $error {
             pub fn kind(&self) -> &$errorKind {
-                self.inner.get_context()
+                &self.kind
             }
         }
 
         #[allow(dead_code)]
         impl $errorKind {
             pub fn into_error(self) -> $error {
+                self.into()
+            }
+
+            pub fn with_source(self, source: impl Into<anyhow::Error>) -> $error {
                 $error {
-                    inner: Context::new(self),
+                    kind: self,
+                    source: Some(source.into()),
                 }
             }
         }
 
         impl From<$errorKind> for $error {
             fn from(kind: $errorKind) -> $error {
-                $error {
-                    inner: Context::new(kind),
-                }
-            }
-        }
-
-        impl From<Context<$errorKind>> for $error {
-            fn from(inner: Context<$errorKind>) -> $error {
-                $error { inner: inner }
+                $error { kind, source: None }
             }
         }
     };
@@ -82,7 +61,7 @@ macro_rules! define_error {
 
 define_error!(InputFileError, InputFileErrorKind);
 
-#[derive(Clone, Eq, PartialEq, Debug, Fail)]
+#[derive(Clone, Eq, PartialEq, Debug)]
 pub enum InputFileErrorKind {
     VideoFile(PathBuf),
     SubtitleFile(PathBuf),
@@ -99,7 +78,7 @@ impl fmt::Display for InputFileErrorKind {
 
 define_error!(FileOperationError, FileOperationErrorKind);
 
-#[derive(Clone, Eq, PartialEq, Debug, Fail)]
+#[derive(Clone, Eq, PartialEq, Debug)]
 pub enum FileOperationErrorKind {
     FileOpen { path: PathBuf },
     FileRead { path: PathBuf },
@@ -118,7 +97,7 @@ impl fmt::Display for FileOperationErrorKind {
 
 define_error!(InputVideoError, InputVideoErrorKind);
 
-#[derive(Clone, Eq, PartialEq, Debug, Fail)]
+#[derive(Clone, Eq, PartialEq, Debug)]
 pub enum InputVideoErrorKind {
     FailedToDecode { path: PathBuf },
     VadAnalysisFailed,
@@ -137,7 +116,7 @@ impl fmt::Display for InputVideoErrorKind {
 
 define_error!(InputSubtitleError, InputSubtitleErrorKind);
 
-#[derive(Clone, Eq, PartialEq, Debug, Fail)]
+#[derive(Clone, Eq, PartialEq, Debug)]
 pub enum InputSubtitleErrorKind {
     ReadingSubtitleFileFailed(PathBuf),
     UnknownSubtitleFormat(PathBuf),
@@ -166,30 +145,28 @@ impl fmt::Display for InputSubtitleErrorKind {
 
 define_error!(InputArgumentsError, InputArgumentsErrorKind);
 
-#[derive(Clone, PartialEq, Debug, Fail)]
+#[derive(Clone, PartialEq, Debug, thiserror::Error)]
 pub enum InputArgumentsErrorKind {
-    #[fail(
-        display = "expected value '{}' to be in range '{}'-'{}', found value '{}'",
-        argument_name, min, max, value
-    )]
+    #[error("expected value '{argument_name}' to be in range '{min}'-'{max}', found value '{value}'")]
     ValueNotInRange {
         argument_name: String,
         min: f64,
         max: f64,
         value: f64,
     },
-    #[fail(display = "expected positive number for '{}', found '{}'", argument_name, value)]
+    #[error("expected positive number for '{argument_name}', found '{value}'")]
     ExpectedPositiveNumber { argument_name: String, value: i64 },
 
-    #[fail(display = "expected non-negative number for '{}', found '{}'", argument_name, value)]
+    #[error("expected non-negative number for '{argument_name}', found '{value}'")]
     ExpectedNonNegativeNumber { argument_name: String, value: f64 },
 
-    #[fail(display = "argument '{}' with value '{}' could not be parsed", argument_name, value)]
+    #[error("argument '{argument_name}' with value '{value}' could not be parsed")]
     ArgumentParseError { argument_name: String, value: String },
 }
 
 define_error!(TopLevelError, TopLevelErrorKind);
 
+#[derive(Debug)]
 pub enum TopLevelErrorKind {
     FileFormatMismatch {
         input_file_path: PathBuf,
@@ -201,13 +178,31 @@ pub enum TopLevelErrorKind {
     FailedToInstantiateSubtitleFile,
 }
 
+/// Convert a subparse error while retaining every cause from its legacy error chain.
+pub fn subparse_error(error: subparse::errors::Error) -> anyhow::Error {
+    let legacy_error: &dyn failure::Fail = &error;
+    let mut messages: Vec<_> = legacy_error.iter_chain().map(ToString::to_string).collect();
+    let root = anyhow::Error::msg(messages.pop().expect("the chain contains the subparse error"));
+    messages.into_iter().rev().fold(root, anyhow::Error::context)
+}
+
 impl fmt::Display for TopLevelErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-         TopLevelErrorKind::FileFormatMismatch { input_file_path, output_file_path, input_file_format } => write!(f, "output file '{}' seems to have a different format than input file '{}' with format '{}' (this program does not perform conversions)", output_file_path.display(), input_file_path.display(), input_file_format.get_name()),
-         TopLevelErrorKind::FailedToUpdateSubtitle => write!(f, "failed to change lines in the subtitle"),
-         TopLevelErrorKind::FailedToGenerateSubtitleData => write!(f, "failed to generate data for subtitle"),
-         TopLevelErrorKind::FailedToInstantiateSubtitleFile => write!(f, "failed to instantiate subtitle file"),
+            TopLevelErrorKind::FileFormatMismatch {
+                input_file_path,
+                output_file_path,
+                input_file_format,
+            } => write!(
+                f,
+                "output file '{}' seems to have a different format than input file '{}' with format '{}' (this program does not perform conversions)",
+                output_file_path.display(),
+                input_file_path.display(),
+                input_file_format.get_name()
+            ),
+            TopLevelErrorKind::FailedToUpdateSubtitle => write!(f, "failed to change lines in the subtitle"),
+            TopLevelErrorKind::FailedToGenerateSubtitleData => write!(f, "failed to generate data for subtitle"),
+            TopLevelErrorKind::FailedToInstantiateSubtitleFile => write!(f, "failed to instantiate subtitle file"),
         }
     }
 }

@@ -1,9 +1,3 @@
-#[cfg(feature = "ffmpeg-library")]
-mod ffmpeg_library;
-
-#[cfg(feature = "ffmpeg-library")]
-pub use ffmpeg_library::VideoDecoderFFmpegLibrary as VideoDecoder;
-
 #[cfg(feature = "ffmpeg-binary")]
 mod ffmpeg_binary;
 
@@ -12,7 +6,7 @@ pub use ffmpeg_binary::VideoDecoderFFmpegBinary as VideoDecoder;
 
 pub trait AudioReceiver {
     type Output;
-    type Error: failure::Fail;
+    type Error: std::error::Error + Send + Sync + 'static;
 
     /// Samples are in 8000kHz mono/single-channel format.
     fn push_samples(&mut self, samples: &[i16]) -> Result<(), Self::Error>;

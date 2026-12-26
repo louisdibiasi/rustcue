@@ -19,45 +19,35 @@
 
 // TODO: search for unsafe, panic, unimplemented
 
-extern crate clap;
-extern crate encoding_rs;
-extern crate pbr;
-extern crate subparse;
-
 // Alg* stands for algorithm (the internal alass algorithm types)
 
-use crate::subparse::SubtitleFileInterface;
-
-use alass_core::{align, TimeDelta as AlgTimeDelta};
-use clap::{App, Arg};
+use clap::{Arg, ArgAction, Command};
 use encoding_rs::Encoding;
-use failure::ResultExt;
+use rustcue_core::{TimeDelta as AlgTimeDelta, align};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::result::Result;
 use std::str::FromStr;
 
 use subparse::timetypes::*;
-use subparse::{SubtitleEntry, SubtitleFormat};
+use subparse::{SubtitleEntry, SubtitleFileInterface, SubtitleFormat};
 
-use alass_cli::errors::*;
-use alass_cli::*;
+use rustcue::errors::*;
+use rustcue::*;
 
 /// Does reading, parsing and nice error handling for a f64 clap parameter.
 fn unpack_clap_number_f64(
     matches: &clap::ArgMatches,
     parameter_name: &'static str,
 ) -> Result<f64, InputArgumentsError> {
-    let paramter_value_str: &str = matches.value_of(parameter_name).unwrap();
-    f64::from_str(paramter_value_str)
-        .with_context(|_| {
-            InputArgumentsErrorKind::ArgumentParseError {
-                argument_name: parameter_name.to_string(),
-                value: paramter_value_str.to_string(),
-            }
-            .into()
-        })
-        .map_err(|e| InputArgumentsError::from(e))
+    let value = matches.get_one::<String>(parameter_name).unwrap();
+    f64::from_str(value).map_err(|source| {
+        InputArgumentsErrorKind::ArgumentParseError {
+            argument_name: parameter_name.to_string(),
+            value: value.to_string(),
+        }
+        .with_source(source)
+    })
 }
 
 /// Does reading, parsing and nice error handling for a f64 clap parameter.
@@ -65,37 +55,31 @@ fn unpack_clap_number_i64(
     matches: &clap::ArgMatches,
     parameter_name: &'static str,
 ) -> Result<i64, InputArgumentsError> {
-    let paramter_value_str: &str = matches.value_of(parameter_name).unwrap();
-    i64::from_str(paramter_value_str)
-        .with_context(|_| {
-            InputArgumentsErrorKind::ArgumentParseError {
-                argument_name: parameter_name.to_string(),
-                value: paramter_value_str.to_string(),
-            }
-            .into()
-        })
-        .map_err(|e| InputArgumentsError::from(e))
+    let value = matches.get_one::<String>(parameter_name).unwrap();
+    i64::from_str(value).map_err(|source| {
+        InputArgumentsErrorKind::ArgumentParseError {
+            argument_name: parameter_name.to_string(),
+            value: value.to_string(),
+        }
+        .with_source(source)
+    })
 }
 
 fn unpack_optional_clap_number_usize(
     matches: &clap::ArgMatches,
     parameter_name: &'static str,
 ) -> Result<Option<usize>, InputArgumentsError> {
-    
-    match matches.value_of(parameter_name) {
+    match matches.get_one::<String>(parameter_name) {
         None => Ok(None),
-        Some(parameter_value_str) => {
-            usize::from_str(parameter_value_str)
-                .with_context(|_| {
-                    InputArgumentsErrorKind::ArgumentParseError {
-                        argument_name: parameter_name.to_string(),
-                        value: parameter_value_str.to_string(),
-                    }
-                    .into()
-                })
-                .map(|v| Some(v))
-                .map_err(|e| InputArgumentsError::from(e))
-        }
+        Some(parameter_value_str) => usize::from_str(parameter_value_str)
+            .map_err(|source| {
+                InputArgumentsErrorKind::ArgumentParseError {
+                    argument_name: parameter_name.to_string(),
+                    value: parameter_value_str.to_string(),
+                }
+                .with_source(source)
+            })
+            .map(|v| Some(v)),
     }
 }
 
@@ -104,7 +88,7 @@ pub fn get_encoding(opt: Option<&str>) -> Option<&'static Encoding> {
         None | Some("auto") => {
             // use automatic detection
             None
-        },
+        }
         Some(label) => {
             match Encoding::for_label_no_replacement(label.as_bytes()) {
                 None => {
@@ -145,81 +129,77 @@ struct Arguments {
 }
 
 fn parse_args() -> Result<Arguments, InputArgumentsError> {
-    let matches = App::new(PKG_NAME.unwrap_or("unkown (not compiled with cargo)"))
+    let matches = Command::new(PKG_NAME.unwrap_or("unkown (not compiled with cargo)"))
         .version(PKG_VERSION.unwrap_or("unknown (not compiled with cargo)"))
         .about(PKG_DESCRIPTION.unwrap_or("unknown (not compiled with cargo)"))
-        .arg(Arg::with_name("reference-file")
+        .arg(Arg::new("reference-file")
             .help("Path to the reference subtitle or video file")
             .required(true))
-        .arg(Arg::with_name("incorrect-sub-file")
+        .arg(Arg::new("incorrect-sub-file")
             .help("Path to the incorrect subtitle file")
             .required(true))
-        .arg(Arg::with_name("output-file-path")
+        .arg(Arg::new("output-file-path")
             .help("Path to corrected subtitle file")
             .required(true))
-        .arg(Arg::with_name("split-penalty")
-            .short("p")
+        .arg(Arg::new("split-penalty")
+            .short('p')
             .long("split-penalty")
             .value_name("floating point number from 0 to 1000")
             .help("Determines how eager the algorithm is to avoid splitting of the subtitles. 1000 means that all lines will be shifted by the same offset, while 0.01 will produce MANY segments with different offsets. Values from 1 to 20 are the most useful.")
             .default_value("7"))
-        .arg(Arg::with_name("interval")
-            .short("i")
+        .arg(Arg::new("interval")
+            .short('i')
             .long("interval")
             .value_name("integer in milliseconds")
             .help("The smallest recognized time interval, smaller numbers make the alignment more accurate, greater numbers make aligning faster.")
             .default_value("1"))
-        .arg(Arg::with_name("allow-negative-timestamps")
-            .short("n")
+        .arg(Arg::new("allow-negative-timestamps")
+            .short('n')
             .long("allow-negative-timestamps")
+            .action(ArgAction::SetTrue)
             .help("Negative timestamps can lead to problems with the output file, so by default 0 will be written instead. This option allows you to disable this behavior."))
-        .arg(Arg::with_name("sub-fps-ref")
+        .arg(Arg::new("sub-fps-ref")
             .long("sub-fps-ref")
             .value_name("floating-point number in frames-per-second")
             .default_value("30")
             .help("Specifies the frames-per-second for the accompanying video of MicroDVD `.sub` files (MicroDVD `.sub` files store timing information as frame numbers). Only affects the reference subtitle file."))
-        .arg(Arg::with_name("sub-fps-inc")
+        .arg(Arg::new("sub-fps-inc")
             .long("sub-fps-inc")
             .value_name("floating-point number in frames-per-second")
             .default_value("30")
             .help("Specifies the frames-per-second for the accompanying video of MicroDVD `.sub` files (MicroDVD `.sub` files store timing information as frame numbers). Only affects the incorrect subtitle file."))
-        .arg(Arg::with_name("encoding-ref")
+        .arg(Arg::new("encoding-ref")
             .long("encoding-ref")
             .value_name("encoding")
             .help("Charset encoding of the reference subtitle file.")
             .default_value("auto"))
-        .arg(Arg::with_name("encoding-inc")
+        .arg(Arg::new("encoding-inc")
             .long("encoding-inc")
             .value_name("encoding")
             .help("Charset encoding of the incorrect subtitle file.")
             .default_value("auto"))
-        .arg(Arg::with_name("speed-optimization")
+        .arg(Arg::new("speed-optimization")
             .long("speed-optimization")
-            .short("O")
+            .short('O')
             .value_name("path")
             .default_value("1")
             .help("(greatly) speeds up synchronization by sacrificing some accuracy; set to 0 to disable speed optimization")
             .required(false)
             )
-        .arg(Arg::with_name("statistics-required-tag")
-            .long("statistics-required-tag")
-            .short("t")
-            .value_name("tag")
-            .help("only output statistics containing this tag (you can find the tags in statistics file)")
-            .required(false)
-            )
-        .arg(Arg::with_name("no-split")
+        .arg(Arg::new("no-split")
             .help("synchronize subtitles without looking for splits/breaks - this mode is much faster")
-            .short("l")
+            .short('l')
             .long("no-split")
+            .action(ArgAction::SetTrue)
         )
-        .arg(Arg::with_name("disable-fps-guessing")
+        .arg(Arg::new("disable-fps-guessing")
             .help("disables guessing and correcting of framerate differences between reference file and input file")
-            .short("g")
+            .short('g')
             .long("disable-fps-guessing")
+            .action(ArgAction::SetTrue)
             .alias("disable-framerate-guessing")
         )
-        .arg(Arg::with_name("audio-index")
+        .arg(Arg::new("audio-index")
             .help("specifies the audio index in the reference video file")
             .long("index")
             .value_name("audio-index")
@@ -228,9 +208,9 @@ fn parse_args() -> Result<Arguments, InputArgumentsError> {
         .after_help("This program works with .srt, .ass/.ssa, .idx and .sub files. The corrected file will have the same format as the incorrect file.")
         .get_matches();
 
-    let reference_file_path: PathBuf = matches.value_of("reference-file").unwrap().into();
-    let incorrect_file_path: PathBuf = matches.value_of("incorrect-sub-file").unwrap().into();
-    let output_file_path: PathBuf = matches.value_of("output-file-path").unwrap().into();
+    let reference_file_path: PathBuf = matches.get_one::<String>("reference-file").unwrap().into();
+    let incorrect_file_path: PathBuf = matches.get_one::<String>("incorrect-sub-file").unwrap().into();
+    let output_file_path: PathBuf = matches.get_one::<String>("output-file-path").unwrap().into();
 
     let interval: i64 = unpack_clap_number_i64(&matches, "interval")?;
     if interval < 1 {
@@ -261,7 +241,7 @@ fn parse_args() -> Result<Arguments, InputArgumentsError> {
         .into());
     }
 
-    let no_split_mode: bool = matches.is_present("no-split");
+    let no_split_mode: bool = matches.get_flag("no-split");
 
     Ok(Arguments {
         reference_file_path,
@@ -271,21 +251,21 @@ fn parse_args() -> Result<Arguments, InputArgumentsError> {
         split_penalty,
         sub_fps_ref: unpack_clap_number_f64(&matches, "sub-fps-ref")?,
         sub_fps_inc: unpack_clap_number_f64(&matches, "sub-fps-inc")?,
-        allow_negative_timestamps: matches.is_present("allow-negative-timestamps"),
-        encoding_ref: get_encoding(matches.value_of("encoding-ref")),
-        encoding_inc: get_encoding(matches.value_of("encoding-inc")),
+        allow_negative_timestamps: matches.get_flag("allow-negative-timestamps"),
+        encoding_ref: get_encoding(matches.get_one::<String>("encoding-ref").map(String::as_str)),
+        encoding_inc: get_encoding(matches.get_one::<String>("encoding-inc").map(String::as_str)),
         no_split_mode,
-        guess_fps_ratio: !matches.is_present("disable-fps-guessing"),
+        guess_fps_ratio: !matches.get_flag("disable-fps-guessing"),
         speed_optimization: if speed_optimization <= 0. {
             None
         } else {
             Some(speed_optimization)
         },
-        audio_index: unpack_optional_clap_number_usize(&matches, "audio-index")?
+        audio_index: unpack_optional_clap_number_usize(&matches, "audio-index")?,
     })
 }
 
-fn prepare_reference_file(args: &Arguments) -> Result<InputFileHandler, failure::Error> {
+fn prepare_reference_file(args: &Arguments) -> Result<InputFileHandler, InputFileError> {
     let mut ref_file = InputFileHandler::open(
         &args.reference_file_path,
         args.audio_index,
@@ -307,7 +287,7 @@ fn prepare_reference_file(args: &Arguments) -> Result<InputFileHandler, failure:
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////
 
-fn run() -> Result<(), failure::Error> {
+fn run() -> anyhow::Result<()> {
     let args = parse_args()?;
 
     if args.incorrect_file_path.eq(OsStr::new("_")) {
@@ -327,8 +307,8 @@ fn run() -> Result<(), failure::Error> {
             .map(|(i, time_span)| (time_span, format!("line {}", i)))
             .collect();
 
-        let debug_file =
-            subparse::SrtFile::create(lines).with_context(|_| TopLevelErrorKind::FailedToInstantiateSubtitleFile)?;
+        let debug_file = subparse::SrtFile::create(lines)
+            .map_err(|source| TopLevelErrorKind::FailedToInstantiateSubtitleFile.with_source(subparse_error(source)))?;
 
         write_data_to_file(
             &args.output_file_path,
@@ -358,9 +338,9 @@ fn run() -> Result<(), failure::Error> {
         .into());
     }
 
-    let mut inc_aligner_timespans: Vec<alass_core::TimeSpan> =
+    let mut inc_aligner_timespans: Vec<rustcue_core::TimeSpan> =
         timings_to_alg_timespans(inc_file.timespans(), args.interval);
-    let ref_aligner_timespans: Vec<alass_core::TimeSpan> =
+    let ref_aligner_timespans: Vec<rustcue_core::TimeSpan> =
         timings_to_alg_timespans(ref_file.timespans(), args.interval);
 
     let mut fps_scaling_factor = 1.;
@@ -401,10 +381,10 @@ fn run() -> Result<(), failure::Error> {
     if args.no_split_mode {
         let num_inc_timespancs = inc_aligner_timespans.len();
 
-        let alg_delta = alass_core::align_nosplit(
+        let alg_delta = rustcue_core::align_nosplit(
             &ref_aligner_timespans,
             &inc_aligner_timespans,
-            alass_core::standard_scoring,
+            rustcue_core::standard_scoring,
             ProgressInfo::new(1, Some(align_start_msg)),
         )
         .0;
@@ -416,7 +396,7 @@ fn run() -> Result<(), failure::Error> {
             &inc_aligner_timespans,
             args.split_penalty,
             args.speed_optimization,
-            alass_core::standard_scoring,
+            rustcue_core::standard_scoring,
             ProgressInfo::new(1, Some(align_start_msg)),
         )
         .0;
@@ -518,13 +498,13 @@ fn run() -> Result<(), failure::Error> {
     let mut correct_file = inc_file.into_subtitle_file();
     correct_file
         .update_subtitle_entries(&shifted_timespans)
-        .with_context(|_| TopLevelErrorKind::FailedToUpdateSubtitle)?;
+        .map_err(|source| TopLevelErrorKind::FailedToUpdateSubtitle.with_source(subparse_error(source)))?;
 
     write_data_to_file(
         &args.output_file_path,
         correct_file
             .to_data()
-            .with_context(|_| TopLevelErrorKind::FailedToGenerateSubtitleData)?,
+            .map_err(|source| TopLevelErrorKind::FailedToGenerateSubtitleData.with_source(subparse_error(source)))?,
     )?;
 
     Ok(())

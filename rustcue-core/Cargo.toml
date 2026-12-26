@@ -1,14 +1,14 @@
 [package]
-name = "alass-core"
-version = "2.0.0"
-authors = ["kaegi <kaegi.dev@gmail.com>"]
-description = "Automatic Language-Agnostic Subtitle Synchronization (Library)"
-repository = "https://github.com/kaegi/alass/alass-core"
-documentation = "https://docs.rs/alass-core"
+name = "rustcue-core"
+version = "0.1.0"
+authors = ["kaegi"]
+description = "Automatic language-agnostic subtitle synchronization library"
+repository = "https://github.com/louisdibiasi/rustcue"
+documentation = "https://docs.rs/rustcue-core"
 readme = "README.md"
 keywords = ["subtitle", "align", "automatic", "api", "tool"]
 license = "GPL-3.0"
-edition = "2018"
+edition = "2024"
 
 [features]
 default = []
@@ -19,7 +19,5 @@ default = []
 # tests it is only half as fast. (1s vs 2s)
 nosplit-heap-sort = []
 
-[dependencies]
-
 [dev-dependencies]
-rand = "0.7"
+rand = "0.10.5"
