@@ -34,7 +34,6 @@ impl<'de> Deserialize<'de> for CodecType {
 #[derive(Debug, Deserialize)]
 struct Stream {
     pub index: usize,
-    pub codec_long_name: String,
     pub channels: Option<usize>,
     /// `.mkv` does not store the duration in the streams; we have to use `format -> duration` instead
     pub duration: Option<String>,
@@ -184,7 +183,7 @@ impl VideoDecoderFFmpegBinary {
             OsString::from("-v"),
             OsString::from("error"),
             OsString::from("-show_entries"),
-            OsString::from("format=duration:stream=index,codec_long_name,channels,duration,codec_type"),
+            OsString::from("format=duration:stream=index,channels,duration,codec_type"),
             OsString::from("-of"),
             OsString::from("json"),
             OsString::from(file_path.as_ref()),
@@ -446,5 +445,19 @@ impl VideoDecoderFFmpegBinary {
             .map_err(|source| DecoderErrorKind::DeserializingMetadataFailed { path: file_path }.with_source(source))?;
 
         Ok(metadata)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_metadata_when_a_stream_has_no_codec_long_name() {
+        let json = r#"{"streams":[{"index":0,"codec_type":"data"},{"index":1,"channels":2,"codec_type":"audio"}]}"#;
+
+        let metadata: Metadata = serde_json::from_str(json).unwrap();
+
+        assert_eq!(metadata.streams.len(), 2);
     }
 }
