@@ -266,7 +266,11 @@ fn parse_args() -> Result<Arguments, InputArgumentsError> {
     })
 }
 
-fn prepare_reference_file(args: &Arguments) -> Result<InputFileHandler, InputFileError> {
+fn prepare_reference_file(args: &Arguments) -> anyhow::Result<InputFileHandler> {
+    if !is_subtitle_path(&args.reference_file_path) {
+        video_decoder::check_tools()?;
+    }
+
     let mut ref_file = InputFileHandler::open(
         &args.reference_file_path,
         args.audio_index,

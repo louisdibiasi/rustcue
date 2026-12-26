@@ -175,3 +175,32 @@ fn recognises_subtitle_extensions_in_any_case() {
         assert_eq!(fs::read_to_string(&output_path).unwrap(), TWO_CUE_REFERENCE);
     }
 }
+
+#[test]
+fn says_which_ffmpeg_tool_is_missing() {
+    let scratch = Scratch::new("tools");
+    let subtitle = scratch.file("input.srt", TWO_CUE_REFERENCE);
+    let missing = scratch.path("no-such-program");
+    let present = Path::new(env!("CARGO_BIN_EXE_rustcue"));
+
+    for (ffmpeg, ffprobe, expected) in [
+        (present, missing.as_path(), "cannot run ffprobe ("),
+        (missing.as_path(), present, "cannot run ffmpeg ("),
+        (missing.as_path(), missing.as_path(), "cannot run ffmpeg ("),
+    ] {
+        let output = Command::new(present)
+            .args([&scratch.path("movie.mp4"), &subtitle, &scratch.path("output.srt")])
+            .env("RUSTCUE_FFMPEG_PATH", ffmpeg)
+            .env("RUSTCUE_FFPROBE_PATH", ffprobe)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{stdout}");
+        assert!(stdout.contains(expected), "{stdout}");
+        assert!(stdout.contains("RUSTCUE_FFMPEG_PATH"), "{stdout}");
+        assert!(stdout.contains("RUSTCUE_FFPROBE_PATH"), "{stdout}");
+        assert!(!stdout.contains("caused by"), "{stdout}");
+    }
+}

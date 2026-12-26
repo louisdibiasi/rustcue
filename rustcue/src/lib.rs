@@ -148,6 +148,15 @@ pub fn lowercase_extension(path: &Path) -> Option<OsString> {
     path.extension().map(OsStr::to_ascii_lowercase)
 }
 
+/// Whether the file is read as subtitles; anything else is read as a video or audio file.
+pub fn is_subtitle_path(path: &Path) -> bool {
+    lowercase_extension(path).is_some_and(|extension| {
+        ["srt", "vob", "idx", "ass", "ssa", "sub"]
+            .iter()
+            .any(|known| extension == *known)
+    })
+}
+
 pub fn timing_to_alg_timepoint(t: TimePoint, interval: i64) -> AlgTimePoint {
     assert!(interval > 0);
     AlgTimePoint::from(t.msecs() / interval)
@@ -401,18 +410,10 @@ impl InputFileHandler {
         sub_fps: f64,
         video_decode_progress: impl video_decoder::ProgressHandler,
     ) -> Result<InputFileHandler, InputFileError> {
-        let known_subitle_endings: [&str; 6] = ["srt", "vob", "idx", "ass", "ssa", "sub"];
-
-        let extension = lowercase_extension(file_path);
-
-        for &subtitle_ending in known_subitle_endings.iter() {
-            if extension.as_deref() == Some(OsStr::new(subtitle_ending)) {
-                return Ok(SubtitleFileHandler::open_sub_file(file_path, sub_encoding, sub_fps)
-                    .map(|v| InputFileHandler::Subtitle(v))
-                    .map_err(|source| {
-                        InputFileErrorKind::SubtitleFile(file_path.to_path_buf()).with_source(source)
-                    })?);
-            }
+        if is_subtitle_path(file_path) {
+            return Ok(SubtitleFileHandler::open_sub_file(file_path, sub_encoding, sub_fps)
+                .map(|v| InputFileHandler::Subtitle(v))
+                .map_err(|source| InputFileErrorKind::SubtitleFile(file_path.to_path_buf()).with_source(source))?);
         }
 
         return Ok(

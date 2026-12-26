@@ -3,6 +3,8 @@ mod ffmpeg_binary;
 
 #[cfg(feature = "ffmpeg-binary")]
 pub use ffmpeg_binary::VideoDecoderFFmpegBinary as VideoDecoder;
+#[cfg(feature = "ffmpeg-binary")]
+pub use ffmpeg_binary::check_tools;
 
 pub trait AudioReceiver {
     type Output;

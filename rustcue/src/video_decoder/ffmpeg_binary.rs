@@ -166,6 +166,59 @@ impl<T> IntoOk<T> for T {
     }
 }
 
+/// The path of one of the FFmpeg programs: from the environment if set, else looked up in PATH.
+fn tool_path(variable: &str, legacy_variable: &str, program: &str) -> PathBuf {
+    std::env::var_os(variable)
+        .or_else(|| std::env::var_os(legacy_variable))
+        .unwrap_or_else(|| OsString::from(program))
+        .into()
+}
+
+fn ffmpeg_path() -> PathBuf {
+    tool_path("RUSTCUE_FFMPEG_PATH", "ALASS_FFMPEG_PATH", "ffmpeg")
+}
+
+fn ffprobe_path() -> PathBuf {
+    tool_path("RUSTCUE_FFPROBE_PATH", "ALASS_FFPROBE_PATH", "ffprobe")
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "cannot run {missing}. rustcue needs FFmpeg to read video and audio files. Install it with \
+     'winget install Gyan.FFmpeg' (Windows), 'brew install ffmpeg' (macOS) or 'sudo apt install ffmpeg' \
+     (Debian/Ubuntu) and open a new terminal, or set RUSTCUE_FFMPEG_PATH and RUSTCUE_FFPROBE_PATH to \
+     the full paths of the two programs"
+)]
+pub struct MissingToolsError {
+    missing: String,
+}
+
+/// Checks that ffmpeg and ffprobe can be started, so that a missing one is reported before any
+/// work is done.
+pub fn check_tools() -> Result<(), MissingToolsError> {
+    let missing: Vec<String> = [("ffmpeg", ffmpeg_path()), ("ffprobe", ffprobe_path())]
+        .into_iter()
+        .filter_map(|(program, path)| {
+            Command::new(&path)
+                .arg("-version")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .err()
+                .map(|error| format!("{program} ('{}': {error})", path.display()))
+        })
+        .collect();
+
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(MissingToolsError {
+            missing: missing.join(" or "),
+        })
+    }
+}
+
 pub struct VideoDecoderFFmpegBinary {}
 
 static PROGRESS_PRESCALER: i64 = 200;
@@ -208,10 +261,7 @@ impl VideoDecoderFFmpegBinary {
             OsString::from(file_path.as_ref()),
         ];
 
-        let ffprobe_path: PathBuf = std::env::var_os("RUSTCUE_FFPROBE_PATH")
-            .or_else(|| std::env::var_os("ALASS_FFPROBE_PATH"))
-            .unwrap_or_else(|| OsString::from("ffprobe"))
-            .into();
+        let ffprobe_path = ffprobe_path();
 
         let metadata: Metadata =
             Self::get_metadata(file_path_buf.clone(), ffprobe_path.clone(), &args).map_err(|source| {
@@ -243,10 +293,7 @@ impl VideoDecoderFFmpegBinary {
             }
         }
 
-        let ffmpeg_path: PathBuf = std::env::var_os("RUSTCUE_FFMPEG_PATH")
-            .or_else(|| std::env::var_os("ALASS_FFMPEG_PATH"))
-            .unwrap_or_else(|| OsString::from("ffmpeg"))
-            .into();
+        let ffmpeg_path = ffmpeg_path();
 
         let args: Vec<OsString> = vec![
             // only print errors
