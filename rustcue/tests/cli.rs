@@ -63,7 +63,11 @@ fn output_matches_the_rename_baseline() {
     for (input, expected, flags) in cases {
         let output_path = scratch.path(&format!("{expected}.srt"));
         let output = rustcue(
-            &[&data.join("reference.srt"), &data.join(format!("{input}.srt")), &output_path],
+            &[
+                &data.join("reference.srt"),
+                &data.join(format!("{input}.srt")),
+                &output_path,
+            ],
             flags,
         );
 
@@ -107,14 +111,26 @@ fn accepts_blank_lines_and_stray_marks_around_srt_cues() {
             format!("{FIRST}A\n\n{font}\n\n{SECOND}"),
             format!("{FIRST}A\n{font}\n\n{SECOND}"),
         ),
-        ("blank after the timing line", format!("{FIRST}\nA\n\n{SECOND}"), format!("{FIRST}A\n\n{SECOND}")),
+        (
+            "blank after the timing line",
+            format!("{FIRST}\nA\n\n{SECOND}"),
+            format!("{FIRST}A\n\n{SECOND}"),
+        ),
         (
             "missing index number",
             format!("{FIRST}A\n\n00:00:03,000 --> 00:00:04,000\nB\n\n"),
             format!("{FIRST}A\n\n{SECOND}"),
         ),
-        ("byte order mark between cues", format!("{FIRST}A\n\n\u{feff}{SECOND}"), format!("{FIRST}A\n\n{SECOND}")),
-        ("zero-width space between cues", format!("{FIRST}A\n\n\u{200b}\n{SECOND}"), format!("{FIRST}A\n\n{SECOND}")),
+        (
+            "byte order mark between cues",
+            format!("{FIRST}A\n\n\u{feff}{SECOND}"),
+            format!("{FIRST}A\n\n{SECOND}"),
+        ),
+        (
+            "zero-width space between cues",
+            format!("{FIRST}A\n\n\u{200b}\n{SECOND}"),
+            format!("{FIRST}A\n\n{SECOND}"),
+        ),
         (
             "stray text after the last cue",
             format!("{FIRST}A\n\n{SECOND}<i>end</i>\n"),
@@ -130,7 +146,11 @@ fn accepts_blank_lines_and_stray_marks_around_srt_cues() {
 
         let output = rustcue(&[&reference, &input, &output_path], &["--no-split", "-g"]);
 
-        assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stdout));
+        assert!(
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
         assert_eq!(fs::read_to_string(&output_path).unwrap(), repaired, "{name}");
     }
 }
@@ -143,23 +163,40 @@ fn expect_argument_error(name: &str, flag: &str, expected: &str) {
     let output = rustcue(&[&reference, &reference, &scratch.path("output.srt")], &[flag]);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(output.status.code(), Some(1), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(stdout.contains(expected), "{stdout}");
 }
 
 #[test]
 fn reports_an_unknown_encoding_label() {
-    expect_argument_error("encoding", "--encoding-inc=klingon", "unknown encoding 'klingon' for 'encoding-inc'");
+    expect_argument_error(
+        "encoding",
+        "--encoding-inc=klingon",
+        "unknown encoding 'klingon' for 'encoding-inc'",
+    );
 }
 
 #[test]
 fn rejects_a_negative_speed_optimization() {
-    expect_argument_error("speed", "--speed-optimization=-1", "non-negative number for 'speed-optimization'");
+    expect_argument_error(
+        "speed",
+        "--speed-optimization=-1",
+        "non-negative number for 'speed-optimization'",
+    );
 }
 
 #[test]
 fn names_the_split_penalty_when_it_is_out_of_range() {
-    expect_argument_error("penalty", "--split-penalty=2000", "value 'split-penalty' to be in range");
+    expect_argument_error(
+        "penalty",
+        "--split-penalty=2000",
+        "value 'split-penalty' to be in range",
+    );
 }
 
 #[test]
@@ -235,13 +272,22 @@ fn srt(cues: &[(u32, &str)]) -> String {
 
 fn speech_and_others<'a>(speech_delay: u32, others: &[&'a str]) -> Vec<(u32, &'a str)> {
     let speech = SPEECH.iter().map(|start| (start + speech_delay, "Where were you?"));
-    let others = OTHERS.iter().zip(others.iter().cycle()).map(|(start, text)| (*start, *text));
+    let others = OTHERS
+        .iter()
+        .zip(others.iter().cycle())
+        .map(|(start, text)| (*start, *text));
     speech.chain(others).collect()
 }
 
 #[test]
 fn ignores_lyrics_and_sound_descriptions_but_keeps_and_shifts_them() {
-    let others = ["<i>♪ la la ♪</i>", "♪♪～", "[door slams]", "(SIGHS)", "{\\an8}- [thunder]\n- ♫ oh"];
+    let others = [
+        "<i>♪ la la ♪</i>",
+        "♪♪～",
+        "[door slams]",
+        "(SIGHS)",
+        "{\\an8}- [thunder]\n- ♫ oh",
+    ];
     let scratch = Scratch::new("lyrics");
     let reference = scratch.file("reference.srt", &srt(&speech_and_others(0, &others)));
     let input = scratch.file("input.srt", &srt(&speech_and_others(LATE, &others)));
@@ -254,8 +300,14 @@ fn ignores_lyrics_and_sound_descriptions_but_keeps_and_shifts_them() {
         .collect();
     assert_eq!(fs::read_to_string(&output_path).unwrap(), srt(&expected));
 
-    assert_success(&rustcue(&[&reference, &input, &output_path], &["--no-split", "-g", "--match-all-lines"]));
-    assert_eq!(fs::read_to_string(&output_path).unwrap(), srt(&speech_and_others(LATE, &others)));
+    assert_success(&rustcue(
+        &[&reference, &input, &output_path],
+        &["--no-split", "-g", "--match-all-lines"],
+    ));
+    assert_eq!(
+        fs::read_to_string(&output_path).unwrap(),
+        srt(&speech_and_others(LATE, &others))
+    );
 }
 
 #[test]
@@ -269,7 +321,11 @@ fn ignores_ass_signs_and_songs_by_style_and_position() {
     let ass = |speech_start: u32, others_start: u32| {
         let line = |start: u32, style: &str, text: &str| {
             let time = |seconds: u32| format!("0:{:02}:{:02}.00", seconds / 60, seconds % 60);
-            format!("Dialogue: 0,{},{},{style},,0,0,0,,{text}\n", time(start), time(start + 2))
+            format!(
+                "Dialogue: 0,{},{},{style},,0,0,0,,{text}\n",
+                time(start),
+                time(start + 2)
+            )
         };
         let mut file = String::from(
             "[Script Info]\nTitle: test\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",

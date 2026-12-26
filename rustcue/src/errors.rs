@@ -163,7 +163,9 @@ pub enum InputArgumentsErrorKind {
     #[error("argument '{argument_name}' with value '{value}' could not be parsed")]
     ArgumentParseError { argument_name: String, value: String },
 
-    #[error("unknown encoding '{value}' for '{argument_name}'; use a label such as utf-8, windows-1252 or shift_jis, or 'auto'")]
+    #[error(
+        "unknown encoding '{value}' for '{argument_name}'; use a label such as utf-8, windows-1252 or shift_jis, or 'auto'"
+    )]
     UnknownEncoding { argument_name: String, value: String },
 }
 

@@ -129,7 +129,10 @@ mod tests {
     fn keeps_a_number_after_a_blank_line_as_dialog() {
         let content = format!("{CUE_1}The year was\n\n1984\n\n{CUE_2}");
 
-        assert_eq!(repair(&content), format!("{CUE_1}The year was\n1984\n\n2\n00:00:03,000 --> 00:00:04,000\nB"));
+        assert_eq!(
+            repair(&content),
+            format!("{CUE_1}The year was\n1984\n\n2\n00:00:03,000 --> 00:00:04,000\nB")
+        );
     }
 
     #[test]
@@ -143,7 +146,10 @@ mod tests {
     fn separates_a_cue_that_follows_repaired_text_without_a_blank_line() {
         let content = format!("{CUE_1}A\n\nB\n{CUE_2}");
 
-        assert_eq!(repair(&content), format!("{CUE_1}A\nB\n\n2\n00:00:03,000 --> 00:00:04,000\nB"));
+        assert_eq!(
+            repair(&content),
+            format!("{CUE_1}A\nB\n\n2\n00:00:03,000 --> 00:00:04,000\nB")
+        );
     }
 
     #[test]

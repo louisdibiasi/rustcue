@@ -9,7 +9,14 @@ use subparse::timetypes::TimeSpan;
 
 const NOTES: [char; 4] = ['♩', '♪', '♫', '♬'];
 
-const BRACKETS: [(char, char); 6] = [('[', ']'), ('(', ')'), ('（', '）'), ('［', '］'), ('【', '】'), ('〔', '〕')];
+const BRACKETS: [(char, char); 6] = [
+    ('[', ']'),
+    ('(', ')'),
+    ('（', '）'),
+    ('［', '］'),
+    ('【', '】'),
+    ('〔', '〕'),
+];
 
 /// Words in an ASS style name that mark signs and songs, compared without regard to case.
 const SIGN_AND_SONG_STYLES: [&str; 9] = [
@@ -286,10 +293,28 @@ mod tests {
 
     #[test]
     fn recognises_sign_and_song_style_names() {
-        for style in ["Signs", "sign_2", "OP", "OPRomaji", "ED-English", "Song", "EndingKara", "TVSigns"] {
+        for style in [
+            "Signs",
+            "sign_2",
+            "OP",
+            "OPRomaji",
+            "ED-English",
+            "Song",
+            "EndingKara",
+            "TVSigns",
+        ] {
             assert!(is_sign_or_song_style(style), "{style}");
         }
-        for style in ["Default", "Main", "Ed", "Edward", "Design", "Top", "Operator", "Flashback"] {
+        for style in [
+            "Default",
+            "Main",
+            "Ed",
+            "Edward",
+            "Design",
+            "Top",
+            "Operator",
+            "Flashback",
+        ] {
             assert!(!is_sign_or_song_style(style), "{style}");
         }
     }

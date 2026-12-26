@@ -253,19 +253,20 @@ impl SubtitleFileHandler {
             InputSubtitleErrorKind::ParsingSubtitleFailed(file_path.to_path_buf()).with_source(subparse_error(source))
         })?;
 
-        let (subparse_timespans, texts): (Vec<subparse::timetypes::TimeSpan>, Vec<Option<String>>) = parsed_subtitle_data
-            .get_subtitle_entries()
-            .map_err(|source| {
-                InputSubtitleErrorKind::RetreivingSubtitleLinesFailed(file_path.to_path_buf())
-                    .with_source(subparse_error(source))
-            })?
-            .into_iter()
-            .map(|subentry| {
-                let timespan = subentry.timespan;
-                let ordered = TimeSpan::new(min(timespan.start, timespan.end), max(timespan.start, timespan.end));
-                (ordered, subentry.line)
-            })
-            .unzip();
+        let (subparse_timespans, texts): (Vec<subparse::timetypes::TimeSpan>, Vec<Option<String>>) =
+            parsed_subtitle_data
+                .get_subtitle_entries()
+                .map_err(|source| {
+                    InputSubtitleErrorKind::RetreivingSubtitleLinesFailed(file_path.to_path_buf())
+                        .with_source(subparse_error(source))
+                })?
+                .into_iter()
+                .map(|subentry| {
+                    let timespan = subentry.timespan;
+                    let ordered = TimeSpan::new(min(timespan.start, timespan.end), max(timespan.start, timespan.end));
+                    (ordered, subentry.line)
+                })
+                .unzip();
         let lines_to_match = line_filter::lines_to_match(file_format, &texts, &styles);
 
         Ok(SubtitleFileHandler {
