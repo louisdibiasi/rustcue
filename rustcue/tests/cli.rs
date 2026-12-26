@@ -156,3 +156,8 @@ fn reports_an_unknown_encoding_label() {
 fn rejects_a_negative_speed_optimization() {
     expect_argument_error("speed", "--speed-optimization=-1", "non-negative number for 'speed-optimization'");
 }
+
+#[test]
+fn names_the_split_penalty_when_it_is_out_of_range() {
+    expect_argument_error("penalty", "--split-penalty=2000", "value 'split-penalty' to be in range");
+}

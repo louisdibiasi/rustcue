@@ -225,7 +225,7 @@ fn parse_args() -> Result<Arguments, InputArgumentsError> {
     let split_penalty: f64 = unpack_clap_number_f64(&matches, "split-penalty")?;
     if split_penalty < 0.0 || split_penalty > 1000.0 {
         return Err(InputArgumentsErrorKind::ValueNotInRange {
-            argument_name: "interval".to_string(),
+            argument_name: "split-penalty".to_string(),
             value: split_penalty,
             min: 0.0,
             max: 1000.0,
