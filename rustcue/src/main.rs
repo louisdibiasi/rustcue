@@ -329,7 +329,8 @@ fn run() -> anyhow::Result<()> {
 
     // this program internally stores the files in a non-destructable way (so
     // formatting is preserved) but has no abilty to convert between formats
-    if !subparse::is_valid_extension_for_subtitle_format(args.output_file_path.extension(), output_file_format) {
+    let output_extension = lowercase_extension(&args.output_file_path);
+    if !subparse::is_valid_extension_for_subtitle_format(output_extension.as_deref(), output_file_format) {
         return Err(TopLevelErrorKind::FileFormatMismatch {
             input_file_path: args.incorrect_file_path,
             output_file_path: args.output_file_path,

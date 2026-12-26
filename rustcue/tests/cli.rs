@@ -161,3 +161,17 @@ fn rejects_a_negative_speed_optimization() {
 fn names_the_split_penalty_when_it_is_out_of_range() {
     expect_argument_error("penalty", "--split-penalty=2000", "value 'split-penalty' to be in range");
 }
+
+#[test]
+fn recognises_subtitle_extensions_in_any_case() {
+    let scratch = Scratch::new("case");
+    for extension in ["SRT", "Srt"] {
+        let reference = scratch.file(&format!("reference.{extension}"), TWO_CUE_REFERENCE);
+        let output_path = scratch.path(&format!("output.{extension}"));
+
+        let output = rustcue(&[&reference, &reference, &output_path], &["--no-split", "-g"]);
+
+        assert_success(&output);
+        assert_eq!(fs::read_to_string(&output_path).unwrap(), TWO_CUE_REFERENCE);
+    }
+}

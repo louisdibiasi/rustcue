@@ -2,7 +2,7 @@ use encoding_rs::Encoding;
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use rustcue_core::{TimeDelta as AlgTimeDelta, TimePoint as AlgTimePoint, TimeSpan as AlgTimeSpan};
 use std::cmp::{max, min};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -143,6 +143,11 @@ pub fn write_data_to_file(path: &Path, d: Vec<u8>) -> std::result::Result<(), Fi
     Ok(())
 }
 
+/// The extension of `path` in lower case, so that `movie.SRT` is treated like `movie.srt`.
+pub fn lowercase_extension(path: &Path) -> Option<OsString> {
+    path.extension().map(OsStr::to_ascii_lowercase)
+}
+
 pub fn timing_to_alg_timepoint(t: TimePoint, interval: i64) -> AlgTimePoint {
     assert!(interval > 0);
     AlgTimePoint::from(t.msecs() / interval)
@@ -218,7 +223,8 @@ impl SubtitleFileHandler {
             InputSubtitleErrorKind::ReadingSubtitleFileFailed(file_path.to_path_buf()).with_source(source)
         })?;
 
-        let file_format = get_subtitle_format_err(file_path.extension(), &sub_data).map_err(|source| {
+        let extension = lowercase_extension(file_path);
+        let file_format = get_subtitle_format_err(extension.as_deref(), &sub_data).map_err(|source| {
             InputSubtitleErrorKind::UnknownSubtitleFormat(file_path.to_path_buf()).with_source(subparse_error(source))
         })?;
 
@@ -397,10 +403,10 @@ impl InputFileHandler {
     ) -> Result<InputFileHandler, InputFileError> {
         let known_subitle_endings: [&str; 6] = ["srt", "vob", "idx", "ass", "ssa", "sub"];
 
-        let extension: Option<&OsStr> = file_path.extension();
+        let extension = lowercase_extension(file_path);
 
         for &subtitle_ending in known_subitle_endings.iter() {
-            if extension == Some(OsStr::new(subtitle_ending)) {
+            if extension.as_deref() == Some(OsStr::new(subtitle_ending)) {
                 return Ok(SubtitleFileHandler::open_sub_file(file_path, sub_encoding, sub_fps)
                     .map(|v| InputFileHandler::Subtitle(v))
                     .map_err(|source| {
