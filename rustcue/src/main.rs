@@ -83,21 +83,22 @@ fn unpack_optional_clap_number_usize(
     }
 }
 
-pub fn get_encoding(opt: Option<&str>) -> Option<&'static Encoding> {
-    match opt {
-        None | Some("auto") => {
-            // use automatic detection
-            None
-        }
-        Some(label) => {
-            match Encoding::for_label_no_replacement(label.as_bytes()) {
-                None => {
-                    // TODO: error handling
-                    panic!("{} is not a known encoding label; exiting.", label);
+/// Returns `None` for automatic detection.
+fn get_encoding(
+    matches: &clap::ArgMatches,
+    parameter_name: &'static str,
+) -> Result<Option<&'static Encoding>, InputArgumentsError> {
+    match matches.get_one::<String>(parameter_name).map(String::as_str) {
+        None | Some("auto") => Ok(None),
+        Some(label) => Encoding::for_label_no_replacement(label.as_bytes())
+            .map(Some)
+            .ok_or_else(|| {
+                InputArgumentsErrorKind::UnknownEncoding {
+                    argument_name: parameter_name.to_string(),
+                    value: label.to_string(),
                 }
-                Some(encoding) => Some(encoding),
-            }
-        }
+                .into()
+            }),
     }
 }
 
@@ -252,8 +253,8 @@ fn parse_args() -> Result<Arguments, InputArgumentsError> {
         sub_fps_ref: unpack_clap_number_f64(&matches, "sub-fps-ref")?,
         sub_fps_inc: unpack_clap_number_f64(&matches, "sub-fps-inc")?,
         allow_negative_timestamps: matches.get_flag("allow-negative-timestamps"),
-        encoding_ref: get_encoding(matches.get_one::<String>("encoding-ref").map(String::as_str)),
-        encoding_inc: get_encoding(matches.get_one::<String>("encoding-inc").map(String::as_str)),
+        encoding_ref: get_encoding(&matches, "encoding-ref")?,
+        encoding_inc: get_encoding(&matches, "encoding-inc")?,
         no_split_mode,
         guess_fps_ratio: !matches.get_flag("disable-fps-guessing"),
         speed_optimization: if speed_optimization <= 0. {

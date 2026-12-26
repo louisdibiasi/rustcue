@@ -134,3 +134,20 @@ fn accepts_blank_lines_and_stray_marks_around_srt_cues() {
         assert_eq!(fs::read_to_string(&output_path).unwrap(), repaired, "{name}");
     }
 }
+
+/// Runs rustcue on two copies of the reference and expects it to fail with a normal error message.
+fn expect_argument_error(name: &str, flag: &str, expected: &str) {
+    let scratch = Scratch::new(name);
+    let reference = scratch.file("reference.srt", TWO_CUE_REFERENCE);
+
+    let output = rustcue(&[&reference, &reference, &scratch.path("output.srt")], &[flag]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+    assert!(stdout.contains(expected), "{stdout}");
+}
+
+#[test]
+fn reports_an_unknown_encoding_label() {
+    expect_argument_error("encoding", "--encoding-inc=klingon", "unknown encoding 'klingon' for 'encoding-inc'");
+}
