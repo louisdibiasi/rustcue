@@ -1,7 +1,17 @@
+use std::time::Duration;
+
 mod ffmpeg_binary;
 
 pub use ffmpeg_binary::VideoDecoderFFmpegBinary as VideoDecoder;
 pub use ffmpeg_binary::{MissingToolsError, check_tools};
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DecodeTimings {
+    pub ffprobe: Duration,
+    pub ffmpeg_read: Duration,
+    pub decode_and_vad: Duration,
+    pub ffmpeg_wait: Duration,
+}
 
 pub trait AudioReceiver {
     type Output;
@@ -34,24 +44,31 @@ impl<R: AudioReceiver> AudioReceiver for ChunkedAudioReceiver<R> {
     type Error = R::Error;
 
     fn push_samples(&mut self, mut samples: &[i16]) -> Result<(), R::Error> {
-        assert!(self.buffer.len() > self.filled);
+        let size = self.buffer.len();
+        assert!(size > self.filled);
 
-        loop {
-            if samples.is_empty() {
-                break;
+        if self.filled > 0 {
+            let take = std::cmp::min(size - self.filled, samples.len());
+            self.buffer[self.filled..self.filled + take].copy_from_slice(&samples[..take]);
+            samples = &samples[take..];
+            self.filled += take;
+            if self.filled < size {
+                return Ok(());
             }
+            self.next.push_samples(self.buffer.as_slice())?;
+            self.filled = 0;
+        }
 
-            let sample_count = std::cmp::min(self.buffer.len() - self.filled, samples.len());
-            self.buffer[self.filled..self.filled + sample_count].clone_from_slice(&samples[..sample_count]);
+        // Pass full frames directly without copying into the staging buffer.
+        let mut frames = samples.chunks_exact(size);
+        for frame in &mut frames {
+            self.next.push_samples(frame)?;
+        }
 
-            samples = &samples[sample_count..];
-
-            self.filled += sample_count;
-
-            if self.filled == self.buffer.len() {
-                self.next.push_samples(self.buffer.as_slice())?;
-                self.filled = 0;
-            }
+        let remainder = frames.remainder();
+        if !remainder.is_empty() {
+            self.buffer[..remainder.len()].copy_from_slice(remainder);
+            self.filled = remainder.len();
         }
 
         Ok(())

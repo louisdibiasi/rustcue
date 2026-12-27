@@ -226,31 +226,77 @@ pub fn sync_all_with_dry_run<Reference>(
     mut synchronize: impl FnMut(&Path, &Reference, &Path, &[u8]) -> anyhow::Result<Correction>,
 ) -> Vec<(PathBuf, Outcome)> {
     let mut outcomes = Vec::new();
-    for Pair { video, subtitles } in &plan.pairs {
-        let reference = without_panic(|| open_reference(video)).map_err(|error| format!("{error:#}"));
-        for subtitle in subtitles {
-            let outcome = match &reference {
-                Err(message) => Err(anyhow!("{message}")),
-                Ok(reference) => (|| {
-                    let original = read_file_to_bytes(subtitle)?;
-                    match without_panic(|| synchronize(video, reference, subtitle, &original))? {
-                        Correction::Apply(data) if dry_run => Ok(if data == original {
-                            Outcome::Unchanged
-                        } else {
-                            Outcome::WouldSync
-                        }),
-                        Correction::Apply(data) => Ok(match replace_keeping_backup(subtitle, &original, &data)? {
-                            Some(backup) => Outcome::Synced { backup },
-                            None => Outcome::Unchanged,
-                        }),
-                        Correction::NeedsReview(reason) => Ok(Outcome::NeedsReview(reason)),
-                    }
-                })(),
-            };
-            outcomes.push((subtitle.clone(), outcome.unwrap_or_else(Outcome::Failed)));
-        }
+    for pair in &plan.pairs {
+        outcomes.extend(sync_pair(pair, dry_run, &mut open_reference, &mut synchronize));
     }
     outcomes
+}
+
+fn sync_pair<Reference>(
+    Pair { video, subtitles }: &Pair,
+    dry_run: bool,
+    mut open_reference: impl FnMut(&Path) -> anyhow::Result<Reference>,
+    mut synchronize: impl FnMut(&Path, &Reference, &Path, &[u8]) -> anyhow::Result<Correction>,
+) -> Vec<(PathBuf, Outcome)> {
+    let mut outcomes = Vec::new();
+    let reference = without_panic(|| open_reference(video)).map_err(|error| format!("{error:#}"));
+    for subtitle in subtitles {
+        let outcome = match &reference {
+            Err(message) => Err(anyhow!("{message}")),
+            Ok(reference) => (|| {
+                let original = read_file_to_bytes(subtitle)?;
+                match without_panic(|| synchronize(video, reference, subtitle, &original))? {
+                    Correction::Apply(data) if dry_run => Ok(if data == original {
+                        Outcome::Unchanged
+                    } else {
+                        Outcome::WouldSync
+                    }),
+                    Correction::Apply(data) => Ok(match replace_keeping_backup(subtitle, &original, &data)? {
+                        Some(backup) => Outcome::Synced { backup },
+                        None => Outcome::Unchanged,
+                    }),
+                    Correction::NeedsReview(reason) => Ok(Outcome::NeedsReview(reason)),
+                }
+            })(),
+        };
+        outcomes.push((subtitle.clone(), outcome.unwrap_or_else(Outcome::Failed)));
+    }
+    outcomes
+}
+
+/// Process separate videos concurrently, retaining plan order in the returned outcomes.
+pub fn sync_all_parallel<Reference>(
+    plan: &Plan,
+    dry_run: bool,
+    jobs: usize,
+    open_reference: impl Fn(&Path) -> anyhow::Result<Reference> + Sync,
+    synchronize: impl Fn(&Path, &Reference, &Path, &[u8]) -> anyhow::Result<Correction> + Sync,
+) -> Vec<(PathBuf, Outcome)> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let mut groups = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..jobs.max(1).min(plan.pairs.len()) {
+            let next = &next;
+            let open_reference = &open_reference;
+            let synchronize = &synchronize;
+            handles.push(scope.spawn(move || {
+                let mut groups = Vec::new();
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(pair) = plan.pairs.get(index) else { break };
+                    groups.push((index, sync_pair(pair, dry_run, open_reference, synchronize)));
+                }
+                groups
+            }));
+        }
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    groups.sort_by_key(|(index, _)| *index);
+    groups.into_iter().flat_map(|(_, outcomes)| outcomes).collect()
 }
 
 /// Whether moving the cues from `before` to `after` would change no start or end time by more than
@@ -587,6 +633,69 @@ mod tests {
         fn read(&self, name: &str) -> String {
             fs::read_to_string(self.path(name)).unwrap()
         }
+    }
+
+    #[test]
+    fn parallel_folder_keeps_order_and_backups_and_decodes_each_video_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let scratch = Scratch::new();
+        for name in ["a.mkv", "a.en.srt", "a.fr.srt", "b.mkv", "b.srt"] {
+            fs::write(scratch.path(name), "original").unwrap();
+        }
+        let plan = plan(&list_files(scratch.0.path()).unwrap());
+        let opens = AtomicUsize::new(0);
+        let outcomes = sync_all_parallel(
+            &plan,
+            false,
+            2,
+            |_| {
+                opens.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            |_, _, _, _| Ok(Correction::Apply(b"corrected".to_vec())),
+        );
+        assert_eq!(opens.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            outcomes.iter().map(|(path, _)| file_name(path)).collect::<Vec<_>>(),
+            ["a.en.srt", "a.fr.srt", "b.srt"]
+        );
+        for (path, outcome) in outcomes {
+            let Outcome::Synced { backup } = outcome else {
+                panic!("expected sync")
+            };
+            assert_eq!(fs::read(path).unwrap(), b"corrected");
+            assert_eq!(fs::read(backup).unwrap(), b"original");
+        }
+    }
+
+    #[test]
+    fn parallel_folder_preserves_a_concurrent_edit() {
+        let scratch = Scratch::new();
+        for name in ["a.mkv", "a.srt", "b.mkv", "b.srt"] {
+            fs::write(scratch.path(name), "original").unwrap();
+        }
+        let plan = plan(&list_files(scratch.0.path()).unwrap());
+        let barrier = std::sync::Barrier::new(2);
+        let outcomes = sync_all_parallel(
+            &plan,
+            false,
+            2,
+            |_| Ok(()),
+            |_, _, subtitle, _| {
+                barrier.wait();
+                if file_name(subtitle) == "a.srt" {
+                    fs::write(subtitle, "edited")?;
+                }
+                Ok(Correction::Apply(b"corrected".to_vec()))
+            },
+        );
+        assert!(matches!(outcomes[0].1, Outcome::Failed(_)));
+        assert_eq!(scratch.read("a.srt"), "edited");
+        let Outcome::Synced { backup } = &outcomes[1].1 else {
+            panic!("expected sync")
+        };
+        assert_eq!(fs::read(backup).unwrap(), b"original");
+        assert_eq!(scratch.read("b.srt"), "corrected");
     }
 
     #[test]

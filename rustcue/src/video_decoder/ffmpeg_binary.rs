@@ -6,8 +6,8 @@ use std::process::Child;
 use std::process::{ChildStdout, Command, Output, Stdio};
 use std::str::from_utf8;
 use std::thread::JoinHandle;
+use std::time::Instant;
 
-use byteorder::ByteOrder;
 use serde::{Deserialize, Deserializer};
 
 use crate::define_error;
@@ -249,7 +249,18 @@ impl VideoDecoderFFmpegBinary {
         file_path: impl AsRef<Path>,
         audio_index: Option<usize>,
         receiver: impl super::AudioReceiver<Output = T>,
+        progress_handler: impl super::ProgressHandler,
+    ) -> Result<T, DecoderError> {
+        Self::decode_with_timings(file_path, audio_index, receiver, progress_handler, None)
+    }
+
+    /// Like `decode`, optionally recording per-stage timings.
+    pub fn decode_with_timings<T>(
+        file_path: impl AsRef<Path>,
+        audio_index: Option<usize>,
+        receiver: impl super::AudioReceiver<Output = T>,
         mut progress_handler: impl super::ProgressHandler,
+        mut timings: Option<&mut super::DecodeTimings>,
     ) -> Result<T, DecoderError> {
         let file_path_buf = file_path
             .as_ref()
@@ -271,6 +282,7 @@ impl VideoDecoderFFmpegBinary {
 
         let ffprobe_path = ffprobe_path();
 
+        let ffprobe_start = timings.is_some().then(Instant::now);
         let metadata: Metadata =
             Self::get_metadata(file_path_buf.clone(), ffprobe_path.clone(), &args).map_err(|source| {
                 DecoderErrorKind::ExtractingMetadataFailed {
@@ -280,6 +292,9 @@ impl VideoDecoderFFmpegBinary {
                 }
                 .with_source(source)
             })?;
+        if let (Some(t), Some(start)) = (timings.as_deref_mut(), ffprobe_start) {
+            t.ffprobe += start.elapsed();
+        }
 
         let audio_streams: Vec<_> = metadata
             .streams
@@ -342,7 +357,7 @@ impl VideoDecoderFFmpegBinary {
 
         progress_handler.init(num_samples);
 
-        Self::extract_audio_stream(receiver, progress_handler, ffmpeg_path.clone(), &args).map_err(|source| {
+        Self::extract_audio_stream(receiver, progress_handler, ffmpeg_path.clone(), &args, timings).map_err(|source| {
             DecoderErrorKind::FailedExtractingAudio {
                 file_path: file_path_buf.clone(),
                 cmd_path: ffmpeg_path.clone(),
@@ -357,6 +372,7 @@ impl VideoDecoderFFmpegBinary {
         mut progress_handler: impl super::ProgressHandler,
         ffmpeg_path: PathBuf,
         args: &[OsString],
+        mut timings: Option<&mut super::DecodeTimings>,
     ) -> Result<T, DecoderError> {
         let mut ffmpeg_process: Child = Command::new(ffmpeg_path.clone())
             .args(args)
@@ -375,81 +391,100 @@ impl VideoDecoderFFmpegBinary {
         let mut stdout: ChildStdout = ffmpeg_process.stdout.take().unwrap();
         let stderr_reader = drain(ffmpeg_process.stderr.take().expect("stderr is piped"));
 
-        enum ParserState {
-            Start,
-            SingleByte(u8),
-        }
-
-        let mut data: Vec<u8> = std::vec::from_elem(0, STDOUT_BUFFER_BYTES);
-        let mut parser_state: ParserState = ParserState::Start;
-        let mut progress_prescaler_counter = 0;
+        let track_timings = timings.is_some();
+        let mut data: Vec<u8> = vec![0u8; STDOUT_BUFFER_BYTES];
+        let mut samples: Vec<i16> = Vec::with_capacity(STDOUT_BUFFER_BYTES / 2 + 1);
+        let mut leftover: Option<u8> = None;
+        let mut total_samples: i64 = 0;
+        let mut reported_steps: i64 = 0;
 
         loop {
+            let read_start = track_timings.then(Instant::now);
             let read_bytes = stdout
                 .read(&mut data)
                 .map_err(|source| DecoderErrorKind::ReadError.with_source(source))?;
-
-            if read_bytes == 0 {
-                match ffmpeg_process
-                    .wait()
-                    .map_err(|source| {
-                        DecoderErrorKind::WaitingForProcessFailed {
-                            cmd_path: ffmpeg_path.clone(),
-                        }
-                        .with_source(source)
-                    })?
-                    .code()
-                {
-                    Some(0) => {
-                        if matches!(parser_state, ParserState::SingleByte(_)) {
-                            return Err(DecoderErrorKind::IncompleteSample.into());
-                        }
-                        progress_handler.finish();
-                        return receiver
-                            .finish()
-                            .map_err(|source| DecoderErrorKind::AudioSegmentProcessingFailed.with_source(source));
-                    }
-                    code @ Some(_) | code @ None => {
-                        let error_code_err: DecoderErrorKind = DecoderErrorKind::ProcessErrorCode {
-                            cmd_path: ffmpeg_path,
-                            code,
-                        };
-
-                        let stderr_data = stderr_reader
-                            .join()
-                            .expect("reading stderr does not panic")
-                            .map_err(|source| DecoderErrorKind::ReadError.with_source(source))?;
-
-                        let stderr_str: String = String::from_utf8_lossy(&stderr_data).into();
-
-                        if stderr_str.is_empty() {
-                            return Err(error_code_err.into());
-                        } else {
-                            return Err(error_code_err
-                                .with_source(DecoderErrorKind::ProcessErrorMessage { msg: stderr_str }.into_error()));
-                        }
-                    }
-                }
+            if let (Some(t), Some(start)) = (timings.as_deref_mut(), read_start) {
+                t.ffmpeg_read += start.elapsed();
             }
 
-            for &byte in &data[0..read_bytes] {
-                match parser_state {
-                    ParserState::Start => parser_state = ParserState::SingleByte(byte),
-                    ParserState::SingleByte(last_byte) => {
-                        let two_bytes = [last_byte, byte];
-                        let sample = byteorder::LittleEndian::read_i16(&two_bytes);
-                        receiver
-                            .push_samples(&[sample])
-                            .map_err(|source| DecoderErrorKind::AudioSegmentProcessingFailed.with_source(source))?;
+            if read_bytes == 0 {
+                break;
+            }
 
-                        if progress_prescaler_counter == PROGRESS_PRESCALER {
-                            progress_handler.inc();
-                            progress_prescaler_counter = 0;
-                        }
+            let vad_start = track_timings.then(Instant::now);
+            samples.clear();
+            let mut slice = &data[..read_bytes];
+            if let Some(prev) = leftover.take() {
+                if let Some((&first, rest)) = slice.split_first() {
+                    samples.push(i16::from_le_bytes([prev, first]));
+                    slice = rest;
+                } else {
+                    leftover = Some(prev);
+                }
+            }
+            let (pairs, remainder) = slice.as_chunks::<2>();
+            samples.extend(pairs.iter().copied().map(i16::from_le_bytes));
+            if let Some(&tail) = remainder.first() {
+                leftover = Some(tail);
+            }
 
-                        progress_prescaler_counter += 1;
-                        parser_state = ParserState::Start;
-                    }
+            if !samples.is_empty() {
+                receiver
+                    .push_samples(&samples)
+                    .map_err(|source| DecoderErrorKind::AudioSegmentProcessingFailed.with_source(source))?;
+                total_samples += samples.len() as i64;
+                let steps = total_samples / PROGRESS_PRESCALER;
+                while reported_steps < steps {
+                    progress_handler.inc();
+                    reported_steps += 1;
+                }
+            }
+            if let (Some(t), Some(start)) = (timings.as_deref_mut(), vad_start) {
+                t.decode_and_vad += start.elapsed();
+            }
+        }
+
+        let wait_start = track_timings.then(Instant::now);
+        let exit_code = ffmpeg_process
+            .wait()
+            .map_err(|source| {
+                DecoderErrorKind::WaitingForProcessFailed {
+                    cmd_path: ffmpeg_path.clone(),
+                }
+                .with_source(source)
+            })?
+            .code();
+        if let (Some(t), Some(start)) = (timings, wait_start) {
+            t.ffmpeg_wait += start.elapsed();
+        }
+        match exit_code {
+            Some(0) => {
+                if leftover.is_some() {
+                    return Err(DecoderErrorKind::IncompleteSample.into());
+                }
+                progress_handler.finish();
+                receiver
+                    .finish()
+                    .map_err(|source| DecoderErrorKind::AudioSegmentProcessingFailed.with_source(source))
+            }
+            code @ Some(_) | code @ None => {
+                let error_code_err: DecoderErrorKind = DecoderErrorKind::ProcessErrorCode {
+                    cmd_path: ffmpeg_path,
+                    code,
+                };
+
+                let stderr_data = stderr_reader
+                    .join()
+                    .expect("reading stderr does not panic")
+                    .map_err(|source| DecoderErrorKind::ReadError.with_source(source))?;
+
+                let stderr_str: String = String::from_utf8_lossy(&stderr_data).into();
+
+                if stderr_str.is_empty() {
+                    Err(error_code_err.into())
+                } else {
+                    Err(error_code_err
+                        .with_source(DecoderErrorKind::ProcessErrorMessage { msg: stderr_str }.into_error()))
                 }
             }
         }
@@ -532,6 +567,7 @@ mod tests {
                 crate::NoProgressInfo {},
                 std::env::current_exe().unwrap(),
                 &args,
+                None,
             ))
         });
         receiver

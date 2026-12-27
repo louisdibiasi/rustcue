@@ -33,7 +33,7 @@ Folder mode saves backups, skips uncertain matches and does not scan subfolders.
 
 ![Median benchmark times](docs/speed.svg)
 
-These timings use generated inputs on one Windows machine. See [the results and method](docs/speed.md) for memory, timing errors and every run.
+These timings use generated inputs on one Windows machine. For a 30-minute reference, rustcue's median was 0.090s for subtitles and 0.318s for audio. See [the results and method](docs/speed.md) for memory, timing errors and every run.
 
 ## Limits
 

@@ -17,8 +17,7 @@
 
 use crate::rating_type::{Rating, RatingDelta, RatingDeltaDelta, RatingDeltaExt, RatingExt};
 use crate::segments::{
-    DifferentialRatingBufferBuilder, OffsetBuffer, RatingBuffer, RatingIterator, RatingSegment, SeparateDualBuffer,
-    combined_maximum_of_dual_iterators,
+    OffsetBuffer, RatingBuffer, RatingInfo, RatingSegment, SeparateDualBuffer, combined_maximum_of_dual_iterators,
 };
 use crate::time_types::{TimeDelta, TimePoint, TimeSpan};
 
@@ -75,77 +74,96 @@ impl Aligner {
         let (min_offset, max_offset) = Self::get_offsets_bounds(ref_spans, in_spans);
 
         let len: usize = (max_offset - min_offset).as_i64().try_into().unwrap();
+        let total_slots = len.checked_add(1).unwrap();
 
-        //let ta = std::time::Instant::now();
-        let mut deltas: Vec<RatingDeltaDelta> = vec![RatingDeltaDelta::zero(); len + 1];
+        // Keep the difference array inside L2 cache instead of allocating one slot per
+        // millisecond across multi-hour timelines.
+        const WINDOW_SLOTS: usize = 256 * 1024;
+        let buf_len = total_slots.min(WINDOW_SLOTS);
+        let mut deltas: Vec<RatingDeltaDelta> = vec![RatingDeltaDelta::zero(); buf_len];
 
-        //let tb = std::time::Instant::now();
-        for reference_ts in ref_spans {
-            for incorrect_ts in in_spans {
-                let rating_delta_delta: RatingDeltaDelta =
-                    RatingDelta::compute_rating_delta(incorrect_ts.len(), reference_ts.len(), score_fn);
-
-                #[inline(always)]
-                fn accum(d: &mut [RatingDeltaDelta], idx: TimeDelta, x: RatingDeltaDelta, sigma_min: TimeDelta) {
-                    let idx: usize = (idx - sigma_min).as_i64().try_into().unwrap();
-                    d[idx] += x;
-                }
-
-                accum(
-                    &mut deltas,
-                    reference_ts.start() - incorrect_ts.end(),
-                    rating_delta_delta,
-                    min_offset,
-                );
-                accum(
-                    &mut deltas,
-                    reference_ts.end() - incorrect_ts.end(),
-                    -rating_delta_delta,
-                    min_offset,
-                );
-                accum(
-                    &mut deltas,
-                    reference_ts.start() - incorrect_ts.start(),
-                    -rating_delta_delta,
-                    min_offset,
-                );
-                accum(
-                    &mut deltas,
-                    reference_ts.end() - incorrect_ts.start(),
-                    rating_delta_delta,
-                    min_offset,
-                );
-            }
-        }
-        //let tc = std::time::Instant::now();
-
-        // compute maximum rating
         let mut delta: RatingDelta = RatingDelta::zero();
         let mut rating: Rating = Rating::zero();
         let mut maximum: (Rating, TimeDelta) = (Rating::zero(), min_offset);
-        //let mut nonzero: i64 = 0;
-        for (sigma, jump_value) in deltas.into_iter().enumerate() {
-            /*if !RatingDeltaDelta::is_zero(jump_value) {
-                nonzero = nonzero + 1;
-            }*/
-            rating += delta;
-            delta += jump_value;
-            if rating > maximum.0 {
-                maximum = (rating, sigma as i64 * TimeDelta::one() + min_offset);
+
+        let mut w_offset = 0usize;
+        while w_offset < total_slots {
+            let w_len = (total_slots - w_offset).min(WINDOW_SLOTS);
+            let w_lo = min_offset + TimeDelta::from_i64(w_offset as i64);
+            let w_hi = w_lo + TimeDelta::from_i64(w_len as i64);
+            let window = &mut deltas[..w_len];
+            if w_offset > 0 {
+                window.fill(RatingDeltaDelta::zero());
             }
+
+            // Both span slices are sorted and non-overlapping, so the active index range
+            // in `in_spans` advances monotonically as `ref_ts` moves forward.
+            let mut j_start = 0usize;
+            let mut j_end = 0usize;
+            let in_len = in_spans.len();
+
+            for reference_ts in ref_spans {
+                let ref_start = reference_ts.start();
+                let ref_end = reference_ts.end();
+                let lo_need = ref_start - w_hi;
+                let hi_allow = ref_end - w_lo;
+
+                while j_start < in_len && in_spans[j_start].end() <= lo_need {
+                    j_start += 1;
+                }
+                while j_end < in_len && in_spans[j_end].start() <= hi_allow {
+                    j_end += 1;
+                }
+                if j_start >= j_end {
+                    continue;
+                }
+
+                let ref_dur = reference_ts.len();
+                for incorrect_ts in &in_spans[j_start..j_end] {
+                    let in_start = incorrect_ts.start();
+                    let in_end = incorrect_ts.end();
+                    let p0 = ref_start - in_end;
+                    let p3 = ref_end - in_start;
+                    if p0 >= w_hi || p3 < w_lo {
+                        continue;
+                    }
+
+                    let rdd = RatingDelta::compute_rating_delta(incorrect_ts.len(), ref_dur, score_fn);
+                    let p1 = ref_end - in_end;
+                    let p2 = ref_start - in_start;
+
+                    if p0 >= w_lo && p3 < w_hi {
+                        window[(p0 - w_lo).as_i64() as usize] += rdd;
+                        window[(p1 - w_lo).as_i64() as usize] -= rdd;
+                        window[(p2 - w_lo).as_i64() as usize] -= rdd;
+                        window[(p3 - w_lo).as_i64() as usize] += rdd;
+                    } else {
+                        if p0 >= w_lo && p0 < w_hi {
+                            window[(p0 - w_lo).as_i64() as usize] += rdd;
+                        }
+                        if p1 >= w_lo && p1 < w_hi {
+                            window[(p1 - w_lo).as_i64() as usize] -= rdd;
+                        }
+                        if p2 >= w_lo && p2 < w_hi {
+                            window[(p2 - w_lo).as_i64() as usize] -= rdd;
+                        }
+                        if p3 >= w_lo && p3 < w_hi {
+                            window[(p3 - w_lo).as_i64() as usize] += rdd;
+                        }
+                    }
+                }
+            }
+
+            for (sigma, &jump_value) in window.iter().enumerate() {
+                rating += delta;
+                delta += jump_value;
+                if rating > maximum.0 {
+                    maximum = (rating, w_lo + TimeDelta::from_i64(sigma as i64));
+                }
+            }
+
+            w_offset += w_len;
         }
-
-        /*let td = std::time::Instant::now();
-        println!("init {}ms", (tb - ta).as_millis());
-        println!("insert {}ms", (tc - tb).as_millis());
-        println!("calc {}ms", (td - tc).as_millis());
-
-        println!(
-            "{}MB {}% nonzero {}% max",
-            len * std::mem::size_of::<RatingDeltaDelta>() / (1024 * 1024),
-            nonzero as f64 / len as f64 * 100.0,
-            (self.list.len() * self.reference.len() * 4) as f64 / len as f64 * 100.0
-        );*/
 
         assert!(rating.is_zero_score());
 
@@ -283,10 +301,26 @@ impl Aligner {
 
         // these buffers save the offsets of a subtitle line dependent on the offset of the next line,
         //  -> this allows to compute the final corrected line offsets
-        let mut offset_buffers: Vec<OffsetBuffer> = Vec::new();
+        let mut offset_buffers: Vec<OffsetBuffer> = Vec::with_capacity(in_spans.len().saturating_sub(1));
 
-        let mut culmulative_rating_buffer: RatingBuffer =
-            Self::single_span_ratings(ref_spans, in_spans[0], score_fn, min_offset, max_offset).save();
+        // Reuse scratch buffers across all cues instead of allocating per iteration.
+        let mut rdd_scratch: Vec<RatingDeltaDelta> = Vec::with_capacity(ref_spans.len());
+        let mut single_span_buf: Vec<RatingSegment> = Vec::with_capacity(ref_spans.len() * 4 + 1);
+
+        Self::fill_single_span_ratings(
+            ref_spans,
+            in_spans[0],
+            score_fn,
+            min_offset,
+            max_offset,
+            &mut rdd_scratch,
+            &mut single_span_buf,
+        );
+        let mut culmulative_rating_buffer = RatingBuffer {
+            start: min_offset,
+            buffer: std::mem::take(&mut single_span_buf),
+        };
+        single_span_buf.reserve(ref_spans.len() * 4 + 1);
 
         progress_handler.inc();
 
@@ -319,11 +353,20 @@ impl Aligner {
                 .annotate_with_segment_start_points()
                 .annotate_with_offset_info(|offset| offset)
                 .discard_start_times();
-            //.simplify()
-            //.discard_start_times();
 
-            let single_span_ratings =
-                Self::single_span_ratings(ref_spans, incorrect_span, score_fn, min_offset, max_offset).save();
+            Self::fill_single_span_ratings(
+                ref_spans,
+                incorrect_span,
+                score_fn,
+                min_offset,
+                max_offset,
+                &mut rdd_scratch,
+                &mut single_span_buf,
+            );
+            let single_span_ratings = crate::segments::RatingIterator {
+                start: min_offset,
+                iter: single_span_buf.iter().copied(),
+            };
 
             let progress_factor = (line_nr + 1) as f64 / in_spans.len() as f64;
             let epsilon = Rating::convert_from_f64(speed_optimization * 0.05 * (progress_factor * 0.8 + 0.2));
@@ -331,16 +374,11 @@ impl Aligner {
             let combined_maximum_buffer: SeparateDualBuffer =
                 combined_maximum_of_dual_iterators(nosplit_offsets, best_split_offsets)
                     .discard_start_times()
-                    .add_ratings_from(single_span_ratings.iter())
+                    .add_ratings_from(single_span_ratings)
                     .discard_start_times()
                     .save_separate(epsilon);
 
             culmulative_rating_buffer = combined_maximum_buffer.rating_buffer;
-
-            /*println!(
-                "Last rating buffer length: {}",
-                combined_maximum_buffer.rating_buffer.buffer.len()
-            );*/
 
             offset_buffers.push(combined_maximum_buffer.offset_buffer);
 
@@ -388,111 +426,163 @@ impl Aligner {
         (result_deltas, total_rating)
     }
 
-    /// Requires "start1 <= start2". Returns the compressed rating vector for
-    /// the overlapping ratings of a timespan of length
-    /// "length" on all start offset from "start1" to "start2".
-    ///
-    /// This function has O(n) runtime, where n is the number of spans in the
-    /// reference list.
-    fn single_span_ratings(
+    /// Writes the piecewise-linear rating curve for aligning `in_span` against sorted,
+    /// non-overlapping `ref_spans` across `[min_offset, max_offset)` using a zero-allocation
+    /// 4-way merge over the already-sorted endpoint arrays.
+    fn fill_single_span_ratings(
         ref_spans: &[TimeSpan],
         in_span: TimeSpan,
         score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
         min_offset: TimeDelta,
         max_offset: TimeDelta,
-    ) -> RatingIterator<impl Iterator<Item = RatingSegment>> {
-        // If we fix one timespan and let an other timespan variable, we get such a
-        // curve for the rating:
-        //
-        //          / --------- \
-        //         /             \
-        // -------                --------------------------
-        //
-        // at first the rating be zero, then rise linearly, then it will be constant
-        // for a time and then fall to zero again
-        //
-        // The next function will return these special changepoints and their
-        // "delta"-change (delta-delta).
-        // Because the timespans in "self.reference" are sorted and non overlapping,
-        // the changepoints of a certain type (first rise, start of constant, ...)
-        // will also be sorted. That means we only have to compare the current first
-        // changepoints of each type to get the really first
-        // changepoint. We then apply this changepoint-delta to the current total delta
-        // and add the segment with the
-        // previous total delta to the buffer. This way we get the segments with the
-        // same delta very efficently in O(n).
-
-        let mut builder = DifferentialRatingBufferBuilder::new(min_offset, max_offset);
+        rdd_scratch: &mut Vec<RatingDeltaDelta>,
+        out: &mut Vec<RatingSegment>,
+    ) {
         let len = ref_spans.len();
-        let mut timepoints: Vec<Option<(TimeDelta, RatingDeltaDelta)>> = vec![None; 4 * len];
-        for (i, &ref_span) in ref_spans.iter().enumerate() {
-            let rise_delta = RatingDelta::compute_rating_delta(ref_span.len(), in_span.len(), score_fn);
+        let in_start = in_span.start();
+        let in_end = in_span.end();
+        let in_len = in_span.len();
 
-            timepoints[i] = Some((ref_span.start() - in_span.end(), rise_delta));
-            timepoints[len + i] = Some((ref_span.end() - in_span.end(), -rise_delta));
-            timepoints[2 * len + i] = Some((ref_span.start() - in_span.start(), -rise_delta));
-            timepoints[3 * len + i] = Some((ref_span.end() - in_span.start(), rise_delta));
+        rdd_scratch.clear();
+        rdd_scratch.reserve(len);
+        for &ref_span in ref_spans {
+            rdd_scratch.push(RatingDelta::compute_rating_delta(ref_span.len(), in_len, score_fn));
         }
 
-        let timepoints: Vec<(TimeDelta, RatingDeltaDelta)> = timepoints.into_iter().map(|x| x.unwrap()).collect();
+        out.clear();
+        let mut rating = Rating::zero();
+        let mut delta = RatingDelta::zero();
+        let mut last_end = min_offset;
+        let mut pending_end: Option<TimeDelta> = None;
+        let mut pending_dd: RatingDeltaDelta = 0;
 
-        // standard merge sort
-        fn merge(
-            a: &[(TimeDelta, RatingDeltaDelta)],
-            b: &[(TimeDelta, RatingDeltaDelta)],
-        ) -> Vec<(TimeDelta, RatingDeltaDelta)> {
-            let mut ai = 0;
-            let mut bi = 0;
-            let mut result = Vec::with_capacity(a.len() + b.len());
-            loop {
-                if ai == a.len() && bi == b.len() {
-                    return result;
+        #[inline]
+        fn flush_segment(
+            end_point: TimeDelta,
+            dd: RatingDeltaDelta,
+            last_end: &mut TimeDelta,
+            rating: &mut Rating,
+            delta: &mut RatingDelta,
+            out: &mut Vec<RatingSegment>,
+        ) {
+            debug_assert!(*last_end < end_point);
+            out.push(RatingSegment {
+                end_point,
+                data: RatingInfo {
+                    rating: *rating,
+                    delta: *delta,
+                },
+            });
+            *rating = Rating::add_mul(*rating, *delta, end_point - *last_end);
+            *delta += dd;
+            *last_end = end_point;
+        }
+
+        #[inline]
+        #[allow(clippy::too_many_arguments)]
+        fn emit(
+            end_point: TimeDelta,
+            dd: RatingDeltaDelta,
+            pending_end: &mut Option<TimeDelta>,
+            pending_dd: &mut RatingDeltaDelta,
+            last_end: &mut TimeDelta,
+            rating: &mut Rating,
+            delta: &mut RatingDelta,
+            out: &mut Vec<RatingSegment>,
+        ) {
+            match *pending_end {
+                Some(prev) if prev == end_point => {
+                    *pending_dd += dd;
                 }
-                if bi == b.len() {
-                    while ai < a.len() {
-                        result.push(a[ai]);
-                        ai += 1;
-                    }
-                    return result;
+                Some(prev) => {
+                    debug_assert!(prev < end_point);
+                    flush_segment(prev, *pending_dd, last_end, rating, delta, out);
+                    *pending_end = Some(end_point);
+                    *pending_dd = dd;
                 }
-                if ai == a.len() {
-                    while bi < b.len() {
-                        result.push(b[bi]);
-                        bi += 1;
-                    }
-                    return result;
-                }
-                if a[ai].0 <= b[bi].0 {
-                    result.push(a[ai]);
-                    ai += 1;
-                } else {
-                    result.push(b[bi]);
-                    bi += 1;
+                None => {
+                    *pending_end = Some(end_point);
+                    *pending_dd = dd;
                 }
             }
         }
 
-        let x = merge(&timepoints[..len], &timepoints[len..len * 2]);
-        let y = merge(&timepoints[len * 2..len * 3], &timepoints[len * 3..len * 4]);
+        let (mut i0, mut i1, mut i2, mut i3) = (0usize, 0usize, 0usize, 0usize);
+        let max_t = i64::MAX;
 
-        let timepoints = merge(&x, &y);
+        loop {
+            let t0 = if i0 < len {
+                (ref_spans[i0].start() - in_end).as_i64()
+            } else {
+                max_t
+            };
+            let t1 = if i1 < len {
+                (ref_spans[i1].end() - in_end).as_i64()
+            } else {
+                max_t
+            };
+            let t2 = if i2 < len {
+                (ref_spans[i2].start() - in_start).as_i64()
+            } else {
+                max_t
+            };
+            let t3 = if i3 < len {
+                (ref_spans[i3].end() - in_start).as_i64()
+            } else {
+                max_t
+            };
 
-        for (segment_end, segment_end_delta_delta) in timepoints {
-            builder.add_segment(segment_end, segment_end_delta_delta);
+            let m01 = t0.min(t1);
+            let m23 = t2.min(t3);
+            let next_t = m01.min(m23);
+            if next_t == max_t {
+                break;
+            }
+
+            let dd = if next_t == t0 {
+                let d = rdd_scratch[i0];
+                i0 += 1;
+                d
+            } else if next_t == t1 {
+                let d = -rdd_scratch[i1];
+                i1 += 1;
+                d
+            } else if next_t == t2 {
+                let d = -rdd_scratch[i2];
+                i2 += 1;
+                d
+            } else {
+                let d = rdd_scratch[i3];
+                i3 += 1;
+                d
+            };
+
+            emit(
+                TimeDelta::from_i64(next_t),
+                dd,
+                &mut pending_end,
+                &mut pending_dd,
+                &mut last_end,
+                &mut rating,
+                &mut delta,
+                out,
+            );
         }
 
-        // the rating values are continuous, so the first value of a segment is the
-        // last value of the previous segment.
-        // To avoid having each of these segment-break values two times in the buffer,
-        // every segments stops one timepoint
-        // before the real segment end. The real segment end is then the first value of
-        // the next value.
-        //
-        // The last rating has to be 0, so we extend the last segment with the missing
-        // timepoint.
-        builder.extend_to_end();
-
-        builder.build().into_rating_iter()
+        // Extend to max_offset (merging if the last changepoint already sits at max_offset).
+        emit(
+            max_offset,
+            RatingDeltaDelta::zero(),
+            &mut pending_end,
+            &mut pending_dd,
+            &mut last_end,
+            &mut rating,
+            &mut delta,
+            out,
+        );
+        if let Some(prev) = pending_end {
+            flush_segment(prev, pending_dd, &mut last_end, &mut rating, &mut delta, out);
+        }
     }
 }
 
@@ -543,12 +633,25 @@ mod tests {
             let (min_offset, max_offset) = (min_offset - TimeDelta::one(), max_offset + TimeDelta::one());
 
             for in_span in in_spans {
-                let last: RatingFullSegment =
-                    Aligner::single_span_ratings(&ref_spans, in_span, crate::standard_scoring, min_offset, max_offset)
-                        .annotate_with_segment_start_points()
-                        .into_iter()
-                        .last()
-                        .unwrap();
+                let mut rdd_scratch = Vec::new();
+                let mut single_span_buf = Vec::new();
+                Aligner::fill_single_span_ratings(
+                    &ref_spans,
+                    in_span,
+                    crate::standard_scoring,
+                    min_offset,
+                    max_offset,
+                    &mut rdd_scratch,
+                    &mut single_span_buf,
+                );
+                let last: RatingFullSegment = crate::segments::RatingIterator {
+                    start: min_offset,
+                    iter: single_span_buf.into_iter(),
+                }
+                .annotate_with_segment_start_points()
+                .into_iter()
+                .last()
+                .unwrap();
                 assert!(last.end_rating().is_zero_score());
                 //assert_eq!(dbg!(last.data.delta), RatingDelta::zero());
             }

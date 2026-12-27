@@ -1,7 +1,7 @@
 {
   "machine": "Windows-11-10.0.26300-SP0",
   "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
-  "python": "3.15.0 free-threading build (tags/v3.15.0:d220409, Oct  9 2026, 11:48:16) [MSC v.1951 64 bit (AMD64)]",
+  "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
   "versions": {
     "rustcue": "rustcue 0.2.0",
     "alass": "alass-cli 2.0.0",
@@ -20,28 +20,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.02787940000052913,
-          "peak_bytes": 13082624,
+          "seconds": 0.039912800000820425,
+          "peak_bytes": 13471744,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.03981339999882039,
-          "peak_bytes": 10768384,
+          "seconds": 0.03857419999985723,
+          "peak_bytes": 9297920,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.03960140000162937,
-          "peak_bytes": 10997760,
+          "seconds": 0.04005289999986417,
+          "peak_bytes": 9334784,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         }
       ],
-      "median_seconds": 0.03960140000162937,
-      "median_peak_bytes": 10997760,
+      "median_seconds": 0.039912800000820425,
+      "median_peak_bytes": 9334784,
       "median_cue_error_ms": 0.0
     },
     {
@@ -51,28 +51,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.03983189999962633,
-          "peak_bytes": 13246464,
+          "seconds": 0.0393657999993593,
+          "peak_bytes": 9330688,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.040167000001019915,
-          "peak_bytes": 10772480,
+          "seconds": 0.03954239999984566,
+          "peak_bytes": 8552448,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.04671700000108103,
-          "peak_bytes": 10772480,
+          "seconds": 0.03898690000096394,
+          "peak_bytes": 9175040,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         }
       ],
-      "median_seconds": 0.040167000001019915,
-      "median_peak_bytes": 10772480,
+      "median_seconds": 0.0393657999993593,
+      "median_peak_bytes": 9175040,
       "median_cue_error_ms": 0.0
     },
     {
@@ -82,28 +82,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.3169430999987526,
-          "peak_bytes": 78266368,
+          "seconds": 0.2940871999999217,
+          "peak_bytes": 78254080,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.3223972000014328,
-          "peak_bytes": 78245888,
+          "seconds": 0.2788795999986178,
+          "peak_bytes": 79196160,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.31733140000142157,
-          "peak_bytes": 77881344,
+          "seconds": 0.2928260999997292,
+          "peak_bytes": 78761984,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         }
       ],
-      "median_seconds": 0.31733140000142157,
-      "median_peak_bytes": 78245888,
+      "median_seconds": 0.2928260999997292,
+      "median_peak_bytes": 78761984,
       "median_cue_error_ms": 0.0
     },
     {
@@ -113,28 +113,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.136813400000392,
-          "peak_bytes": 41291776,
+          "seconds": 0.12947520000125223,
+          "peak_bytes": 41037824,
           "median_cue_error_ms": 578.0,
           "worst_cue_error_ms": 749
         },
         {
           "exit_code": 0,
-          "seconds": 0.1272399999998015,
-          "peak_bytes": 41418752,
+          "seconds": 0.12493189999986498,
+          "peak_bytes": 41029632,
           "median_cue_error_ms": 578.0,
           "worst_cue_error_ms": 749
         },
         {
           "exit_code": 0,
-          "seconds": 0.12258330000076967,
-          "peak_bytes": 40792064,
+          "seconds": 0.14547619999939343,
+          "peak_bytes": 40783872,
           "median_cue_error_ms": 578.0,
           "worst_cue_error_ms": 749
         }
       ],
-      "median_seconds": 0.1272399999998015,
-      "median_peak_bytes": 41291776,
+      "median_seconds": 0.12947520000125223,
+      "median_peak_bytes": 41029632,
       "median_cue_error_ms": 578.0
     },
     {
@@ -144,28 +144,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.14671090000047116,
-          "peak_bytes": 250003456,
+          "seconds": 0.17057329999988724,
+          "peak_bytes": 249958400,
           "median_cue_error_ms": 578.0,
           "worst_cue_error_ms": 749
         },
         {
           "exit_code": 0,
-          "seconds": 0.14146640000035404,
-          "peak_bytes": 250654720,
+          "seconds": 0.14733580000029178,
+          "peak_bytes": 249954304,
           "median_cue_error_ms": 578.0,
           "worst_cue_error_ms": 749
         },
         {
           "exit_code": 0,
-          "seconds": 0.1703723999999056,
-          "peak_bytes": 250064896,
+          "seconds": 0.15563549999933457,
+          "peak_bytes": 250048512,
           "median_cue_error_ms": 578.0,
           "worst_cue_error_ms": 749
         }
       ],
-      "median_seconds": 0.14671090000047116,
-      "median_peak_bytes": 250064896,
+      "median_seconds": 0.15563549999933457,
+      "median_peak_bytes": 249958400,
       "median_cue_error_ms": 578.0
     },
     {
@@ -175,28 +175,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.5841378000004624,
-          "peak_bytes": 126857216,
+          "seconds": 0.5753607000006014,
+          "peak_bytes": 117321728,
           "median_cue_error_ms": 468.5,
           "worst_cue_error_ms": 525
         },
         {
           "exit_code": 0,
-          "seconds": 0.5975403000011283,
-          "peak_bytes": 127221760,
+          "seconds": 0.5470522999985405,
+          "peak_bytes": 128077824,
           "median_cue_error_ms": 468.5,
           "worst_cue_error_ms": 525
         },
         {
           "exit_code": 0,
-          "seconds": 0.5699383999999554,
-          "peak_bytes": 126783488,
+          "seconds": 0.5762185999992653,
+          "peak_bytes": 117202944,
           "median_cue_error_ms": 468.5,
           "worst_cue_error_ms": 525
         }
       ],
-      "median_seconds": 0.5841378000004624,
-      "median_peak_bytes": 126857216,
+      "median_seconds": 0.5753607000006014,
+      "median_peak_bytes": 117321728,
       "median_cue_error_ms": 468.5
     },
     {
@@ -206,28 +206,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.04052140000021609,
-          "peak_bytes": 14127104,
+          "seconds": 0.041536799999448704,
+          "peak_bytes": 14548992,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.05309870000019146,
-          "peak_bytes": 14921728,
+          "seconds": 0.04114499999923282,
+          "peak_bytes": 14319616,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.0449255000003177,
-          "peak_bytes": 14082048,
+          "seconds": 0.03897930000130145,
+          "peak_bytes": 14729216,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         }
       ],
-      "median_seconds": 0.0449255000003177,
-      "median_peak_bytes": 14127104,
+      "median_seconds": 0.04114499999923282,
+      "median_peak_bytes": 14548992,
       "median_cue_error_ms": 0.0
     },
     {
@@ -237,28 +237,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.04404650000105903,
-          "peak_bytes": 13946880,
+          "seconds": 0.05582529999992403,
+          "peak_bytes": 13864960,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.054013900000427384,
-          "peak_bytes": 14368768,
+          "seconds": 0.055736199999955716,
+          "peak_bytes": 13438976,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.05258430000139924,
-          "peak_bytes": 13467648,
+          "seconds": 0.041088500000114436,
+          "peak_bytes": 14118912,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         }
       ],
-      "median_seconds": 0.05258430000139924,
-      "median_peak_bytes": 13946880,
+      "median_seconds": 0.055736199999955716,
+      "median_peak_bytes": 13864960,
       "median_cue_error_ms": 0.0
     },
     {
@@ -268,28 +268,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.36408289999963017,
-          "peak_bytes": 92950528,
+          "seconds": 0.3513801000008243,
+          "peak_bytes": 92598272,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.35927000000083353,
-          "peak_bytes": 92565504,
+          "seconds": 0.33354179999878397,
+          "peak_bytes": 92897280,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.3630228999991232,
-          "peak_bytes": 92540928,
+          "seconds": 0.33655279999948107,
+          "peak_bytes": 92880896,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         }
       ],
-      "median_seconds": 0.3630228999991232,
-      "median_peak_bytes": 92565504,
+      "median_seconds": 0.33655279999948107,
+      "median_peak_bytes": 92880896,
       "median_cue_error_ms": 0.0
     },
     {
@@ -299,28 +299,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.1849930000007589,
-          "peak_bytes": 41381888,
+          "seconds": 0.17678779999914696,
+          "peak_bytes": 41308160,
           "median_cue_error_ms": 434.0,
           "worst_cue_error_ms": 434
         },
         {
           "exit_code": 0,
-          "seconds": 0.18087190000005648,
-          "peak_bytes": 41414656,
+          "seconds": 0.1728980000007141,
+          "peak_bytes": 41275392,
           "median_cue_error_ms": 434.0,
           "worst_cue_error_ms": 434
         },
         {
           "exit_code": 0,
-          "seconds": 0.1805902000014612,
-          "peak_bytes": 41459712,
+          "seconds": 0.18426629999885336,
+          "peak_bytes": 41304064,
           "median_cue_error_ms": 434.0,
           "worst_cue_error_ms": 434
         }
       ],
-      "median_seconds": 0.18087190000005648,
-      "median_peak_bytes": 41414656,
+      "median_seconds": 0.17678779999914696,
+      "median_peak_bytes": 41304064,
       "median_cue_error_ms": 434.0
     },
     {
@@ -330,28 +330,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.2663479000002553,
-          "peak_bytes": 250372096,
+          "seconds": 0.2720020000015211,
+          "peak_bytes": 250318848,
           "median_cue_error_ms": 434.0,
           "worst_cue_error_ms": 434
         },
         {
           "exit_code": 0,
-          "seconds": 0.25702760000058333,
-          "peak_bytes": 250662912,
+          "seconds": 0.2497471000006044,
+          "peak_bytes": 250621952,
           "median_cue_error_ms": 434.0,
           "worst_cue_error_ms": 434
         },
         {
           "exit_code": 0,
-          "seconds": 0.27607519999946817,
-          "peak_bytes": 250265600,
+          "seconds": 0.2616925000002084,
+          "peak_bytes": 250454016,
           "median_cue_error_ms": 434.0,
           "worst_cue_error_ms": 434
         }
       ],
-      "median_seconds": 0.2663479000002553,
-      "median_peak_bytes": 250372096,
+      "median_seconds": 0.2616925000002084,
+      "median_peak_bytes": 250454016,
       "median_cue_error_ms": 434.0
     },
     {
@@ -361,28 +361,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.8905009999998583,
-          "peak_bytes": 128045056,
+          "seconds": 0.8684533000014198,
+          "peak_bytes": 128319488,
           "median_cue_error_ms": 390.0,
           "worst_cue_error_ms": 390
         },
         {
           "exit_code": 0,
-          "seconds": 0.8989457999996375,
-          "peak_bytes": 128327680,
+          "seconds": 0.8636542000003828,
+          "peak_bytes": 128274432,
           "median_cue_error_ms": 390.0,
           "worst_cue_error_ms": 390
         },
         {
           "exit_code": 0,
-          "seconds": 0.8885042000001704,
-          "peak_bytes": 128544768,
+          "seconds": 0.8602634999988368,
+          "peak_bytes": 128229376,
           "median_cue_error_ms": 390.0,
           "worst_cue_error_ms": 390
         }
       ],
-      "median_seconds": 0.8905009999998583,
-      "median_peak_bytes": 128327680,
+      "median_seconds": 0.8636542000003828,
+      "median_peak_bytes": 128274432,
       "median_cue_error_ms": 390.0
     },
     {
@@ -392,28 +392,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.1514688000006572,
-          "peak_bytes": 36765696,
+          "seconds": 0.09566309999900113,
+          "peak_bytes": 34467840,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.16895629999999073,
-          "peak_bytes": 35639296,
+          "seconds": 0.08966680000048655,
+          "peak_bytes": 30547968,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.1563834999997198,
-          "peak_bytes": 35721216,
+          "seconds": 0.08966719999989436,
+          "peak_bytes": 29122560,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         }
       ],
-      "median_seconds": 0.1563834999997198,
-      "median_peak_bytes": 35721216,
+      "median_seconds": 0.08966719999989436,
+      "median_peak_bytes": 30547968,
       "median_cue_error_ms": 0.0
     },
     {
@@ -423,28 +423,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.1588757000008627,
-          "peak_bytes": 32415744,
+          "seconds": 0.16201689999979862,
+          "peak_bytes": 42385408,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.1493599000004906,
-          "peak_bytes": 37658624,
+          "seconds": 0.16442760000063572,
+          "peak_bytes": 42373120,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.17580079999970621,
-          "peak_bytes": 33591296,
+          "seconds": 0.16358389999913925,
+          "peak_bytes": 65159168,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         }
       ],
-      "median_seconds": 0.1588757000008627,
-      "median_peak_bytes": 33591296,
+      "median_seconds": 0.16358389999913925,
+      "median_peak_bytes": 42385408,
       "median_cue_error_ms": 0.0
     },
     {
@@ -454,28 +454,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.5600434999996651,
-          "peak_bytes": 146989056,
+          "seconds": 0.546304900000905,
+          "peak_bytes": 146972672,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.5858415999991848,
-          "peak_bytes": 146956288,
+          "seconds": 0.5375164999986737,
+          "peak_bytes": 146976768,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         },
         {
           "exit_code": 0,
-          "seconds": 0.5625106999996206,
-          "peak_bytes": 147025920,
+          "seconds": 0.5535859999999957,
+          "peak_bytes": 147001344,
           "median_cue_error_ms": 0.0,
           "worst_cue_error_ms": 0
         }
       ],
-      "median_seconds": 0.5625106999996206,
-      "median_peak_bytes": 146989056,
+      "median_seconds": 0.546304900000905,
+      "median_peak_bytes": 146976768,
       "median_cue_error_ms": 0.0
     },
     {
@@ -485,28 +485,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.42174270000032266,
-          "peak_bytes": 42205184,
+          "seconds": 0.3323244999992312,
+          "peak_bytes": 45051904,
           "median_cue_error_ms": 383.0,
           "worst_cue_error_ms": 383
         },
         {
           "exit_code": 0,
-          "seconds": 0.4010027000003902,
-          "peak_bytes": 42795008,
+          "seconds": 0.31837719999930414,
+          "peak_bytes": 42078208,
           "median_cue_error_ms": 383.0,
           "worst_cue_error_ms": 383
         },
         {
           "exit_code": 0,
-          "seconds": 0.417765899999722,
-          "peak_bytes": 42201088,
+          "seconds": 0.31074229999831005,
+          "peak_bytes": 56729600,
           "median_cue_error_ms": 383.0,
           "worst_cue_error_ms": 383
         }
       ],
-      "median_seconds": 0.417765899999722,
-      "median_peak_bytes": 42205184,
+      "median_seconds": 0.31837719999930414,
+      "median_peak_bytes": 45051904,
       "median_cue_error_ms": 383.0
     },
     {
@@ -516,28 +516,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 0.6446009000010235,
-          "peak_bytes": 252112896,
+          "seconds": 0.6251365999996779,
+          "peak_bytes": 251224064,
           "median_cue_error_ms": 383.0,
           "worst_cue_error_ms": 383
         },
         {
           "exit_code": 0,
-          "seconds": 0.6423127999987628,
-          "peak_bytes": 251797504,
+          "seconds": 0.6097029999982624,
+          "peak_bytes": 251686912,
           "median_cue_error_ms": 383.0,
           "worst_cue_error_ms": 383
         },
         {
           "exit_code": 0,
-          "seconds": 0.6480593000014778,
-          "peak_bytes": 251445248,
+          "seconds": 0.631395700000212,
+          "peak_bytes": 252379136,
           "median_cue_error_ms": 383.0,
           "worst_cue_error_ms": 383
         }
       ],
-      "median_seconds": 0.6446009000010235,
-      "median_peak_bytes": 251797504,
+      "median_seconds": 0.6251365999996779,
+      "median_peak_bytes": 251686912,
       "median_cue_error_ms": 383.0
     },
     {
@@ -547,28 +547,28 @@
       "trials": [
         {
           "exit_code": 0,
-          "seconds": 1.7717996000010316,
-          "peak_bytes": 164413440,
+          "seconds": 1.7457271999992372,
+          "peak_bytes": 164548608,
           "median_cue_error_ms": 390.0,
           "worst_cue_error_ms": 390
         },
         {
           "exit_code": 0,
-          "seconds": 1.8080914999991364,
-          "peak_bytes": 164995072,
+          "seconds": 1.7339668999993592,
+          "peak_bytes": 164585472,
           "median_cue_error_ms": 390.0,
           "worst_cue_error_ms": 390
         },
         {
           "exit_code": 0,
-          "seconds": 1.7835467999993853,
-          "peak_bytes": 164683776,
+          "seconds": 1.7205337999985204,
+          "peak_bytes": 164782080,
           "median_cue_error_ms": 390.0,
           "worst_cue_error_ms": 390
         }
       ],
-      "median_seconds": 1.7835467999993853,
-      "median_peak_bytes": 164683776,
+      "median_seconds": 1.7339668999993592,
+      "median_peak_bytes": 164585472,
       "median_cue_error_ms": 390.0
     }
   ]

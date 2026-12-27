@@ -98,6 +98,25 @@ pub fn align_nosplit(
     (delta, score.score_as_f64())
 }
 
+/// Like `align_nosplit`, reusing an already prepared (sorted, non-overlapping, non-zero) reference slice.
+pub fn align_nosplit_prepared(
+    ref_prepared: &[TimeSpan],
+    list: &[TimeSpan],
+    score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
+) -> (TimeDelta, Score) {
+    let (list_nonoverlapping, _) = prepare_time_spans(list);
+    if list_nonoverlapping.is_empty() || ref_prepared.is_empty() {
+        return (TimeDelta::zero(), 0.);
+    }
+    let (delta, score) = Aligner::align_constant_delta(ref_prepared, &list_nonoverlapping, score_fn);
+    (delta, score.score_as_f64())
+}
+
+/// Prepares time spans (sorted, non-overlapping, non-zero) for reuse across repeated alignment calls.
+pub fn prepare_spans(spans: &[TimeSpan]) -> Vec<TimeSpan> {
+    prepare_time_spans(spans).0
+}
+
 /// Matches an `incorrect` subtitle list to a `reference` subtitle list.
 ///
 /// Returns the delta for every time span in list.

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Speed up audio sample processing, framerate guessing and alignment, and process separate videos concurrently in folder mode.
+- Add `--timings` to report time spent in processing stages.
+
 ## 0.2.0
 
 - Add versioned JSON results for single-file integrations and a dry run for file and folder jobs.

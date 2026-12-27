@@ -147,7 +147,7 @@ impl RatingInfo {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct DualInfo {
     offset_info: OffsetInfo,
     rating_info: RatingInfo,
@@ -403,8 +403,8 @@ pub struct SegmentIterator<D, I>
 where
     I: Iterator<Item = Segment<D>>,
 {
-    start: Point,
-    iter: I,
+    pub(crate) start: Point,
+    pub(crate) iter: I,
 }
 
 impl<D, I> SegmentIterator<D, I>
@@ -1056,16 +1056,13 @@ impl OffsetBuffer {
     #[inline]
     pub fn get_offset_at(&self, t: Point) -> Offset {
         assert!(t >= self.start && t < self.end_point().unwrap());
-        let mut segment_start = self.start;
-
-        for segment in &self.buffer {
-            if t >= segment_start && t < segment.end_point {
-                return segment.data.advanced_offset(t - segment_start);
-            }
-            segment_start = segment.end_point;
-        }
-
-        unreachable!()
+        let idx = self.buffer.partition_point(|segment| segment.end_point <= t);
+        let segment_start = if idx == 0 {
+            self.start
+        } else {
+            self.buffer[idx - 1].end_point
+        };
+        self.buffer[idx].data.advanced_offset(t - segment_start)
     }
 
     /*#[inline]
@@ -1184,14 +1181,14 @@ impl<I1: DI, I2: DI> CombinedMaximumDualIterator<I1, I2> {
 
             DualFullSegment {
                 span: PointSpan::new(self.segment_start, segment_end),
-                data: self.dual_seg1.data.clone(),
+                data: self.dual_seg1.data,
             }
         } else if start_rating1 <= start_rating2 && end_rating1 <= end_rating2 {
             // second segment is better
 
             DualFullSegment {
                 span: PointSpan::new(self.segment_start, segment_end),
-                data: self.dual_seg2.data.clone(),
+                data: self.dual_seg2.data,
             }
         } else {
             // segments switch somewhere in this segment
@@ -1211,22 +1208,22 @@ impl<I1: DI, I2: DI> CombinedMaximumDualIterator<I1, I2> {
 
                 segment1 = DualFullSegment {
                     span: PointSpan::new(self.segment_start, self.segment_start + spoint_delta),
-                    data: self.dual_seg1.data.clone(),
+                    data: self.dual_seg1.data,
                 };
                 segment2 = DualFullSegment {
                     span: PointSpan::new(self.segment_start + spoint_delta, segment_end),
-                    data: self.dual_seg2.data.clone().advanced(spoint_delta),
+                    data: self.dual_seg2.data.advanced(spoint_delta),
                 };
             } else {
                 // second segment starts above first segment
 
                 segment1 = DualFullSegment {
                     span: PointSpan::new(self.segment_start, self.segment_start + spoint_delta),
-                    data: self.dual_seg2.data.clone(),
+                    data: self.dual_seg2.data,
                 };
                 segment2 = DualFullSegment {
                     span: PointSpan::new(self.segment_start + spoint_delta, segment_end),
-                    data: self.dual_seg1.data.clone().advanced(spoint_delta),
+                    data: self.dual_seg1.data.advanced(spoint_delta),
                 }
             }
 
