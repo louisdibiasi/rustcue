@@ -155,6 +155,40 @@ fn accepts_blank_lines_and_stray_marks_around_srt_cues() {
     }
 }
 
+#[test]
+fn keeps_dialogue_that_looks_like_a_cue() {
+    const PRINTED: &str = "Look:\n1984\n00:00:55,000 --> 00:00:57,000\nIt is on the display.";
+    let valid = TWO_CUE_REFERENCE.replace("\nA\n", &format!("\n{PRINTED}\n"));
+    // A stray blank line elsewhere makes the repair necessary.
+    let broken = valid.replace("\nB\n", "\nB\n\nC\n");
+    let repaired = valid.replace("\nB\n", "\nB\nC\n");
+    let scratch = Scratch::new("cue-like-dialogue");
+    let reference = scratch.file("reference.srt", TWO_CUE_REFERENCE);
+    let output_path = scratch.path("output.srt");
+
+    for (content, expected) in [(&valid, &valid), (&broken, &repaired)] {
+        let input = scratch.file("input.srt", content);
+
+        assert_success(&rustcue(&[&reference, &input, &output_path], &["--no-split", "-g"]));
+
+        assert_eq!(&fs::read_to_string(&output_path).unwrap(), expected);
+    }
+}
+
+/// Even when the printed number is the one that the next cue would have.
+#[test]
+fn never_changes_the_text_of_a_valid_srt_file() {
+    let content = TWO_CUE_REFERENCE.replace("\nA\n", "\nA\n2\n00:00:55,000 --> 00:00:57,000\nZ\n");
+    let scratch = Scratch::new("valid-srt");
+    let reference = scratch.file("reference.srt", TWO_CUE_REFERENCE);
+    let input = scratch.file("input.srt", &content);
+    let output_path = scratch.path("output.srt");
+
+    assert_success(&rustcue(&[&reference, &input, &output_path], &["--no-split", "-g"]));
+
+    assert_eq!(fs::read_to_string(&output_path).unwrap(), content);
+}
+
 /// Runs rustcue on two copies of the reference and expects it to fail with a normal error message.
 fn expect_argument_error(name: &str, flag: &str, expected: &str) {
     let scratch = Scratch::new(name);

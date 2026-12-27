@@ -2,7 +2,8 @@
 //!
 //! `subparse` treats the first line after a blank line as a cue number, so one stray blank line
 //! inside a cue makes the whole file unreadable. Only separators are changed here; every line of
-//! text is kept.
+//! text is kept. A file that `subparse` can read must not be repaired: text that looks like a cue
+//! would become one.
 
 /// Characters that make a line look empty without being removed by `str::trim`.
 const INVISIBLE: [char; 2] = ['\u{feff}', '\u{200b}'];
@@ -11,7 +12,8 @@ const INVISIBLE: [char; 2] = ['\u{feff}', '\u{200b}'];
 ///
 /// * a blank line that is not followed by a new cue is removed, so the text joins the cue before it
 /// * a cue without a number gets the previous number plus one
-/// * a cue that directly follows the previous one gets a separating blank line
+/// * a cue that directly follows the previous one gets a separating blank line if its number is one
+///   higher
 pub fn repair(content: &str) -> String {
     let lines: Vec<&str> = content.lines().collect();
     let mut output: Vec<String> = Vec::with_capacity(lines.len());
@@ -34,9 +36,13 @@ pub fn repair(content: &str) -> String {
             continue;
         }
 
-        if let Some(timing_position) = cue_timing_position(&lines, position, at_block_start) {
+        let next_index = last_index.and_then(|index| index.checked_add(1)).unwrap_or(1);
+        // Within text, only the number that is due begins a cue. Any other one is part of the dialog.
+        let may_begin_cue = at_block_start || parse_index(line) == Some(next_index);
+        let timing_position = cue_timing_position(&lines, position, at_block_start).filter(|_| may_begin_cue);
+        if let Some(timing_position) = timing_position {
             let index = if timing_position == position {
-                last_index.map_or(1, |index| index + 1)
+                next_index
             } else {
                 parse_index(line).expect("checked by cue_timing_position")
             };
@@ -158,6 +164,24 @@ mod tests {
             // Left as it is, so that subparse still reports the bad line.
             assert_eq!(repair(&content), content);
         }
+    }
+
+    #[test]
+    fn keeps_a_number_and_timing_line_in_the_text_as_dialog() {
+        let content = format!("{CUE_1}It was\n1984\n00:00:55,000 --> 00:00:57,000\non the display\n\n{CUE_2}");
+
+        assert_eq!(repair(&content), content.strip_suffix('\n').unwrap());
+    }
+
+    #[test]
+    fn numbers_a_cue_after_the_highest_possible_number() {
+        let content = format!(
+            "{}\n{}\nA\n\n00:00:03,000 --> 00:00:04,000\nB",
+            i64::MAX,
+            "00:00:01,000 --> 00:00:02,000"
+        );
+
+        assert_eq!(repair(&content), content.replace("\n\n00:00:03", "\n\n1\n00:00:03"));
     }
 
     #[test]

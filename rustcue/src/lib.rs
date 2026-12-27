@@ -250,8 +250,10 @@ impl SubtitleFileHandler {
 
         let mut styles = Vec::new();
         let parse_result = match file_format {
-            SubtitleFormat::SubRip => text_decoding::decode(sub_data, sub_encoding)
-                .and_then(|content| parse_str(file_format, &srt_repair::repair(&content), sub_fps)),
+            SubtitleFormat::SubRip => text_decoding::decode(sub_data, sub_encoding).and_then(|content| {
+                parse_str(file_format, &content, sub_fps)
+                    .or_else(|_| parse_str(file_format, &srt_repair::repair(&content), sub_fps))
+            }),
             SubtitleFormat::SubStationAlpha => text_decoding::decode(sub_data, sub_encoding).and_then(|content| {
                 styles = line_filter::ass_styles(&content);
                 parse_str(file_format, &content, sub_fps)
