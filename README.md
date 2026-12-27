@@ -81,8 +81,8 @@ The reference encoding and MicroDVD frame rate apply to subtitle references. Fol
 
 ## Limits
 
-- **Lines that end up far away.** If rustcue hears no speech in part of a video, for example under loud music, it can move the lines there by a minute or more. If the whole file is off by the same amount, use `--no-split`. In a test with made-up timings and no detected speech in the second scene, the worst line was 92 seconds off by default and exactly right with `--no-split`.
-- **Framerate guessing.** Rustcue keeps the original rate unless changing it gives a clear gain in overlap or brings consistently timed cue starts into closer agreement. Use `-g` to turn off guessing.
+- **Constant delay.** Use `--no-split -g` when all cues need the same shift. This also avoids jumps when rustcue misses speech, for example under loud music. In a test with no detected speech in the second scene, split mode missed a cue by 92 seconds and a single offset recovered the original timing.
+- **Cuts and framerate guessing.** A cut can look like a framerate change when rustcue tries to match the whole file with one offset. For video and audio references, if a guessed rate still needs splits, rustcue checks whether splits at the original rate fit at least as well and cover as much detected speech. It needs at least three cue starts in each block to keep that original-rate fit. Short blocks, missed speech, and files with both cuts and a framerate mismatch can still align poorly. Use `-g` with split mode when you know the rates match, or use a correctly timed subtitle reference when available.
 - **Brackets.** Lines that are entirely in brackets are taken as sound descriptions and not used for matching, unless more than three follow each other. If your file puts spoken lines in brackets and the result is wrong, use `--match-all-lines`.
 - **Encodings.** Older subtitle files do not say which encoding they use, so rustcue has to guess, and it warns you when it does. If letters come out wrong, use `--encoding-inc`.
 - **Input size.** rustcue accepts subtitle files up to 64 MiB and text timestamps within seven days of zero.

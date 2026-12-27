@@ -186,6 +186,23 @@ pub fn get_nosplit_score(
     get_nosplit_rating_iter(ref_spans, in_spans, score_fn).score_as_f64()
 }
 
+/// Measures overlap between already aligned timelines, counting overlapping cues only once.
+pub fn get_timeline_overlap(reference: &[TimeSpan], aligned: &[TimeSpan]) -> TimeDelta {
+    let (reference, _) = prepare_time_spans(reference);
+    let (aligned, _) = prepare_time_spans(aligned);
+    let (mut i, mut j) = (0, 0);
+    let mut overlap = TimeDelta::zero();
+    while let (Some(&reference), Some(&aligned)) = (reference.get(i), aligned.get(j)) {
+        overlap += reference.get_overlapping_length(aligned);
+        if reference.end() <= aligned.end() {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    overlap
+}
+
 fn get_nosplit_rating_iter(
     mut ref_spans: impl Iterator<Item = TimeSpan>,
     mut in_spans: impl Iterator<Item = TimeSpan>,

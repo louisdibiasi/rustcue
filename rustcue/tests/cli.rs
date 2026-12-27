@@ -795,6 +795,47 @@ fn wav_with_speech(speech: &[(u32, u32)], seconds: u32) -> Vec<u8> {
 
 #[test]
 #[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn a_cut_in_media_can_look_like_a_framerate_change() {
+    let scratch = Scratch::new("media-cut-and-rate");
+    let speech = [(5, 10), (13, 24), (60, 67), (69, 83)];
+    let voice = scratch.path("voice.wav");
+    fs::write(&voice, wav_with_speech(&speech, 86)).unwrap();
+    let expected: Vec<_> = speech
+        .iter()
+        .flat_map(|&(start, end)| {
+            (start..end).step_by(3).map(move |time| {
+                let start = i64::from(time) * 1000;
+                (start, (start + 2700).min(i64::from(end) * 1000))
+            })
+        })
+        .collect();
+    let output = scratch.path("fixed.srt");
+    for (expected_ratio, cut) in [("1", true), ("25/24", false)] {
+        let change = |ms| {
+            2800 + if cut {
+                ms + if ms >= 60_000 { 7000 } else { 0 }
+            } else {
+                (ms * 24 + 12) / 25
+            }
+        };
+        let shifted: Vec<_> = expected.iter().map(|&(a, b)| (change(a), change(b))).collect();
+        let input = scratch.file("input.srt", &timed_srt(&shifted));
+        let run = rustcue(&[&voice, &input, &output], &[]);
+        assert_success(&run);
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.ends_with(&format!("ratio is {expected_ratio}"))),
+            "{stdout}"
+        );
+        let error = worst_cue_error(&output, &expected);
+        assert!(error <= 350, "{expected_ratio}: {error} ms\n{stdout}");
+    }
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
 fn selected_audio_keeps_its_position_on_the_video_timeline() {
     let scratch = Scratch::new("delayed-audio");
     let voice = scratch.path("voice.wav");

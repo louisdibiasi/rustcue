@@ -21,7 +21,9 @@ mod console;
 
 use clap::{Arg, ArgAction, Command, value_parser};
 use encoding_rs::Encoding;
-use rustcue_core::{TimeDelta as AlgTimeDelta, align};
+use rustcue_core::{
+    TimeDelta as AlgTimeDelta, TimeSpan as AlgTimeSpan, align, align_nosplit, get_timeline_overlap, standard_scoring,
+};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::result::Result;
@@ -537,6 +539,57 @@ struct Synchronized {
     was_in_sync: bool,
 }
 
+fn fit_media_timing(
+    reference: &[AlgTimeSpan],
+    input: &[AlgTimeSpan],
+    args: &Arguments,
+    progress: impl rustcue_core::ProgressHandler,
+) -> (Vec<AlgTimeDelta>, f64) {
+    let (deltas, split_score) = align(
+        reference,
+        input,
+        args.split_penalty,
+        args.speed_optimization,
+        standard_scoring,
+        progress,
+    );
+    let (offset, fixed_score) = align_nosplit(reference, input, standard_scoring, NoProgressInfo {});
+    // The split search approximates the score curve, even when it returns a single offset.
+    // Only replace its result if the exact offset also covers more detected speech.
+    if !has_splits(&deltas) || fixed_score >= split_score {
+        let fixed = vec![offset; input.len()];
+        if speech_overlap(reference, input, &fixed) > speech_overlap(reference, input, &deltas) {
+            return (fixed, fixed_score);
+        }
+    }
+    (deltas, split_score)
+}
+
+fn has_splits(deltas: &[AlgTimeDelta]) -> bool {
+    deltas.windows(2).any(|pair| pair[0] != pair[1])
+}
+
+fn speech_overlap(reference: &[AlgTimeSpan], input: &[AlgTimeSpan], deltas: &[AlgTimeDelta]) -> AlgTimeDelta {
+    let shifted: Vec<_> = input.iter().zip(deltas).map(|(&span, &delta)| span + delta).collect();
+    get_timeline_overlap(reference, &shifted)
+}
+
+fn has_supported_splits(input: &[AlgTimeSpan], deltas: &[AlgTimeDelta]) -> bool {
+    let mut timed_offsets: Vec<_> = input
+        .iter()
+        .zip(deltas)
+        .filter(|(span, _)| span.start() < span.end())
+        .collect();
+    timed_offsets.sort_by_key(|(span, _)| span.start());
+    timed_offsets.dedup_by_key(|(span, _)| span.start());
+    let mut blocks = timed_offsets.chunk_by(|a, b| a.1 == b.1).peekable();
+    // A rate change affects the whole timeline. Require repeated cues in each block before
+    // treating the jumps in a competing fit as evidence against it.
+    blocks.next().is_some_and(|block| block.len() >= 3)
+        && blocks.peek().is_some()
+        && blocks.all(|block| block.len() >= 3)
+}
+
 fn synchronize(
     reference_file_path: &Path,
     ref_file: &InputFileHandler,
@@ -574,10 +627,8 @@ fn synchronize(
 
     let inc_matched_timespans = line_filter::select(inc_file.timespans(), &inc_mask);
     let ref_matched_timespans = line_filter::select(ref_file.timespans(), &ref_mask);
-    let mut inc_aligner_timespans: Vec<rustcue_core::TimeSpan> =
-        timings_to_alg_timespans(&inc_matched_timespans, args.interval);
-    let ref_aligner_timespans: Vec<rustcue_core::TimeSpan> =
-        timings_to_alg_timespans(&ref_matched_timespans, args.interval);
+    let inc_aligner_timespans: Vec<AlgTimeSpan> = timings_to_alg_timespans(&inc_matched_timespans, args.interval);
+    let ref_aligner_timespans: Vec<AlgTimeSpan> = timings_to_alg_timespans(&ref_matched_timespans, args.interval);
     anyhow::ensure!(
         [&inc_aligner_timespans, &ref_aligner_timespans]
             .into_iter()
@@ -585,35 +636,26 @@ fn synchronize(
         "no usable cue durations for matching; check the input or use a smaller --interval"
     );
 
-    let mut fps_scaling_factor = 1.;
+    let [a, b, c] = [25., 24., 23.976];
+    let ratios = [a / b, a / c, b / a, b / c, c / a, c / b];
+    let desc = ["25/24", "25/23.976", "24/25", "24/23.976", "23.976/25", "23.976/24"];
+    let mut ratio_index = None;
     if args.guess_fps_ratio {
-        let a = 25.;
-        let b = 24.;
-        let c = 23.976;
-        let ratios = [a / b, a / c, b / a, b / c, c / a, c / b];
-        let desc = ["25/24", "25/23.976", "24/25", "24/23.976", "23.976/25", "23.976/24"];
-
-        let (opt_ratio_idx, _) = guess_fps_ratio(
+        (ratio_index, _) = guess_fps_ratio(
             &ref_aligner_timespans,
             &inc_aligner_timespans,
             &ratios,
             args.interval,
             ProgressInfo::new(1, Some("Guessing framerate ratio...".to_string())),
         );
-
-        fps_scaling_factor = if let Some(idx) = opt_ratio_idx { ratios[idx] } else { 1. };
-
-        println!(
-            "info: 'reference file FPS/input file FPS' ratio is {}",
-            if let Some(idx) = opt_ratio_idx { desc[idx] } else { "1" }
-        );
-        println!();
-
-        inc_aligner_timespans = inc_aligner_timespans
-            .into_iter()
-            .map(|x| x.scaled(fps_scaling_factor))
-            .collect();
     }
+    let scaled_timespans: Option<Vec<_>> = ratio_index.map(|index| {
+        inc_aligner_timespans
+            .iter()
+            .map(|span| span.scaled(ratios[index]))
+            .collect()
+    });
+    let input = scaled_timespans.as_deref().unwrap_or(&inc_aligner_timespans);
 
     let align_start_msg = format!(
         "synchronizing '{}' to reference file '{}'...",
@@ -622,28 +664,59 @@ fn synchronize(
     );
 
     let alg_deltas = if args.no_split_mode {
-        let num_inc_timespancs = inc_aligner_timespans.len();
-
-        let alg_delta = rustcue_core::align_nosplit(
+        let (offset, _) = align_nosplit(
             &ref_aligner_timespans,
-            &inc_aligner_timespans,
-            rustcue_core::standard_scoring,
+            input,
+            standard_scoring,
             ProgressInfo::new(1, Some(align_start_msg)),
-        )
-        .0;
-
-        std::vec::from_elem(alg_delta, num_inc_timespancs)
+        );
+        vec![offset; input.len()]
+    } else if matches!(ref_file, InputFileHandler::Video(_)) {
+        let (deltas, score) = fit_media_timing(
+            &ref_aligner_timespans,
+            input,
+            args,
+            ProgressInfo::new(1, Some(align_start_msg)),
+        );
+        if ratio_index.is_some() && has_splits(&deltas) {
+            // The rate guess assumes one global offset. A timing jump can look like drift
+            // under that assumption, so also test the original rate with splits allowed.
+            let (original_deltas, original_score) =
+                fit_media_timing(&ref_aligner_timespans, &inc_aligner_timespans, args, NoProgressInfo {});
+            // Compare the actual speech covered as well as the search scores. The latter can
+            // favor a simpler result even when that result leaves more dialogue unsupported.
+            if original_score >= score
+                && has_supported_splits(&inc_aligner_timespans, &original_deltas)
+                && speech_overlap(&ref_aligner_timespans, &inc_aligner_timespans, &original_deltas)
+                    >= speech_overlap(&ref_aligner_timespans, input, &deltas)
+            {
+                ratio_index = None;
+                original_deltas
+            } else {
+                deltas
+            }
+        } else {
+            deltas
+        }
     } else {
         align(
             &ref_aligner_timespans,
-            &inc_aligner_timespans,
+            input,
             args.split_penalty,
             args.speed_optimization,
-            rustcue_core::standard_scoring,
+            standard_scoring,
             ProgressInfo::new(1, Some(align_start_msg)),
         )
         .0
     };
+    let fps_scaling_factor = ratio_index.map_or(1., |index| ratios[index]);
+    if args.guess_fps_ratio {
+        println!(
+            "info: 'reference file FPS/input file FPS' ratio is {}",
+            ratio_index.map_or("1", |index| desc[index])
+        );
+        println!();
+    }
     let alg_deltas = line_filter::spread_to_all_lines(&alg_deltas, inc_file.timespans(), &inc_mask);
     let deltas = alg_deltas_to_timing_deltas(&alg_deltas, args.interval);
 
