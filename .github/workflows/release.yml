@@ -30,15 +30,8 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup update stable --no-self-update
-      - name: Install FFmpeg for the tests (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes ffmpeg
-      - name: Install FFmpeg for the tests (Windows)
-        if: runner.os == 'Windows'
-        run: choco install ffmpeg --yes --no-progress
-      # The skipped test is only the child process of another one.
       - name: Test
-        run: cargo +stable test --workspace --locked --release --target "$env:TARGET" -- --include-ignored --skip noisy_fake_ffmpeg
+        run: cargo +stable test --workspace --locked --release --target "$env:TARGET"
         shell: pwsh
       - name: Build
         run: cargo +stable build --locked --release --target "$env:TARGET" -p rustcue
@@ -61,8 +54,32 @@ jobs:
           path: ${{ env.ARCHIVE }}
           if-no-files-found: error
 
+  # Separate from the build, so that nothing from a package manager is installed next to the binaries
+  # that are released.
+  audio-test:
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        runner: [ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup update stable --no-self-update
+      - name: Install FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes ffmpeg
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --yes --no-progress
+      - name: Test folder sync with generated audio
+        run: cargo +stable test --locked --release -p rustcue --test cli -- --include-ignored
+
   release:
-    needs: build
+    needs: [build, audio-test]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
