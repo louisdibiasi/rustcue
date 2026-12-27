@@ -29,17 +29,36 @@ const SHORT_SONG_STYLES: [&str; 2] = ["OP", "ED"];
 /// ASS override tags that place a line at a chosen point of the picture.
 const POSITIONING_TAGS: [&str; 2] = ["\\pos(", "\\move("];
 
+/// Brackets can also hold spoken lines. Sound descriptions come between dialogue, so a longer run of
+/// lines that are all bracketed is taken as speech. Without this a whole scene could be left out, and
+/// its lines would be moved along with those of another scene.
+const MAX_SOUND_DESCRIPTIONS_IN_A_ROW: usize = 3;
+
 /// Returns for every subtitle line whether it takes part in matching. If no line would be left,
 /// all of them do.
 ///
 /// `styles` holds the ASS style name of each line and is empty for other formats.
 pub fn lines_to_match(format: SubtitleFormat, texts: &[Option<String>], styles: &[String]) -> Vec<bool> {
-    let mask: Vec<bool> = texts
+    let kinds: Vec<LineKind> = texts
         .iter()
         .enumerate()
         .map(|(i, text)| {
-            let is_sign_or_song = styles.get(i).is_some_and(|style| is_sign_or_song_style(style));
-            !is_sign_or_song && !text.as_deref().is_some_and(|text| is_non_speech(format, text))
+            if styles.get(i).is_some_and(|style| is_sign_or_song_style(style)) {
+                LineKind::SignOrSong
+            } else {
+                text.as_deref().map_or(LineKind::Speech, |text| line_kind(format, text))
+            }
+        })
+        .collect();
+    let mask: Vec<bool> = kinds
+        .chunk_by(|a, b| a == b)
+        .flat_map(|run| {
+            let is_speech = match run[0] {
+                LineKind::Speech => true,
+                LineKind::Bracketed => run.len() > MAX_SOUND_DESCRIPTIONS_IN_A_ROW,
+                LineKind::SignOrSong => false,
+            };
+            std::iter::repeat_n(is_speech, run.len())
         })
         .collect();
 
@@ -143,12 +162,28 @@ fn words(name: &str) -> Vec<String> {
     words
 }
 
-/// Whether a line's text is song lyrics, a sound description or a positioned ASS sign.
-fn is_non_speech(format: SubtitleFormat, text: &str) -> bool {
-    if format == SubtitleFormat::SubStationAlpha && has_positioning_tag(text) {
-        return true;
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineKind {
+    Speech,
+    /// Nothing but bracketed text, usually a sound description.
+    Bracketed,
+    /// Song lyrics or an ASS sign.
+    SignOrSong,
+}
 
+fn line_kind(format: SubtitleFormat, text: &str) -> LineKind {
+    if format == SubtitleFormat::SubStationAlpha && has_positioning_tag(text) {
+        LineKind::SignOrSong
+    } else if !is_lyrics_or_bracketed(format, text) {
+        LineKind::Speech
+    } else if text.contains(NOTES) {
+        LineKind::SignOrSong
+    } else {
+        LineKind::Bracketed
+    }
+}
+
+fn is_lyrics_or_bracketed(format: SubtitleFormat, text: &str) -> bool {
     let plain = plain_text(format, text);
     let lines: Vec<&str> = plain.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
     let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
@@ -242,7 +277,7 @@ mod tests {
     use subparse::timetypes::TimePoint;
 
     fn ignored(text: &str) -> bool {
-        is_non_speech(SubtitleFormat::SubRip, text)
+        line_kind(SubtitleFormat::SubRip, text) != LineKind::Speech
     }
 
     #[test]
@@ -287,8 +322,8 @@ mod tests {
     fn positioning_tags_only_count_in_ass_files() {
         let text = "{\\an8\\pos(1,2)}Bakery";
 
-        assert!(is_non_speech(SubtitleFormat::SubStationAlpha, text));
-        assert!(!is_non_speech(SubtitleFormat::SubRip, text));
+        assert_eq!(line_kind(SubtitleFormat::SubStationAlpha, text), LineKind::SignOrSong);
+        assert_eq!(line_kind(SubtitleFormat::SubRip, text), LineKind::Speech);
     }
 
     #[test]
@@ -332,6 +367,26 @@ mod tests {
         let texts = vec![Some("♪".to_string()), Some("[x]".to_string())];
 
         assert_eq!(lines_to_match(SubtitleFormat::SubRip, &texts, &[]), [true, true]);
+    }
+
+    #[test]
+    fn a_long_run_of_bracketed_lines_is_dialogue() {
+        let mask = |texts: &[&str]| {
+            let texts: Vec<Option<String>> = texts.iter().map(|text| Some(text.to_string())).collect();
+            lines_to_match(SubtitleFormat::SubRip, &texts, &[])
+        };
+
+        assert_eq!(mask(&["Hi", "(a)", "(b)", "(c)", "(d)"]), [true; 5]);
+        assert_eq!(mask(&["Hi", "(a)", "(b)", "(c)"]), [true, false, false, false]);
+        assert_eq!(
+            mask(&["(a)", "(b)", "Hi", "(c)", "(d)"]),
+            [false, false, true, false, false]
+        );
+        // Lyrics stay ignored however many there are.
+        assert_eq!(
+            mask(&["Hi", "♪ a", "♪ b", "♪ c", "♪ d"]),
+            [true, false, false, false, false]
+        );
     }
 
     #[test]
