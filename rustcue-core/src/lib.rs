@@ -170,7 +170,7 @@ pub fn align(
     )
 }
 
-/// Calculate the split score (see thesis in repository of source code).
+/// Calculate the split score (see the thesis in [kaegi/alass](https://github.com/kaegi/alass/blob/master/documentation/thesis.pdf)).
 pub fn get_split_rating(
     ref_spans: &[TimeSpan],
     in_spans: &[TimeSpan],
@@ -197,7 +197,7 @@ pub fn get_split_rating(
     total_rating.score_as_f64()
 }
 
-/// Calculate the no-split score (see thesis in repository of source code).
+/// Calculate the no-split score (see the thesis in [kaegi/alass](https://github.com/kaegi/alass/blob/master/documentation/thesis.pdf)).
 pub fn get_nosplit_score(
     ref_spans: impl Iterator<Item = TimeSpan>,
     in_spans: impl Iterator<Item = TimeSpan>,
