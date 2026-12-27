@@ -30,8 +30,15 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup update stable --no-self-update
+      - name: Install FFmpeg for the tests (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes ffmpeg
+      - name: Install FFmpeg for the tests (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --yes --no-progress
+      # The skipped test is only the child process of another one.
       - name: Test
-        run: cargo +stable test --workspace --locked --release --target "$env:TARGET"
+        run: cargo +stable test --workspace --locked --release --target "$env:TARGET" -- --include-ignored --skip noisy_fake_ffmpeg
         shell: pwsh
       - name: Build
         run: cargo +stable build --locked --release --target "$env:TARGET" -p rustcue
