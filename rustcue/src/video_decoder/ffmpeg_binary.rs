@@ -65,7 +65,10 @@ pub enum DecoderErrorKind {
     },
     NoAudioStream {
         path: PathBuf,
+        index: Option<usize>,
+        available: Vec<usize>,
     },
+    InvalidInput(std::io::Error),
     FailedExtractingAudio {
         file_path: PathBuf,
         cmd_path: PathBuf,
@@ -89,14 +92,11 @@ pub enum DecoderErrorKind {
         path: PathBuf,
     },
     ReadError,
-    FailedToParseDuration {
-        s: String,
-    },
     AudioSegmentProcessingFailed,
-    NoDurationInformation,
+    IncompleteSample,
 }
 
-fn format_cmd(cmd_path: &PathBuf, args: &[OsString]) -> String {
+fn format_cmd(cmd_path: &Path, args: &[OsString]) -> String {
     let args_string: String = args
         .iter()
         .map(|x| format!("{}", x.to_string_lossy()))
@@ -112,7 +112,19 @@ impl fmt::Display for DecoderErrorKind {
             DecoderErrorKind::DeserializingMetadataFailed { path } => {
                 write!(f, "failed to deserialize metadata of file '{}'", path.display())
             }
-            DecoderErrorKind::NoAudioStream { path } => write!(f, "no audio stream in file '{}'", path.display()),
+            DecoderErrorKind::NoAudioStream { path, index, available } => {
+                if available.is_empty() {
+                    write!(f, "no decodable audio streams in '{}'", path.display())
+                } else {
+                    write!(
+                        f,
+                        "stream {} in '{}' is not a decodable audio stream; available audio indices: {available:?}",
+                        index.expect("an explicit index did not match"),
+                        path.display()
+                    )
+                }
+            }
+            DecoderErrorKind::InvalidInput(error) => write!(f, "could not open media file: {error}"),
             DecoderErrorKind::FailedExtractingAudio {
                 file_path,
                 cmd_path,
@@ -148,21 +160,9 @@ impl fmt::Display for DecoderErrorKind {
                 format_cmd(cmd_path, args)
             ),
             DecoderErrorKind::ReadError => write!(f, "error while reading stdout"),
-            DecoderErrorKind::FailedToParseDuration { s } => {
-                write!(f, "failed to parse duration string '{}' from metadata", s)
-            }
             DecoderErrorKind::AudioSegmentProcessingFailed => write!(f, "processing audio segment failed"),
-            DecoderErrorKind::NoDurationInformation => write!(f, "no audio duration information found"),
+            DecoderErrorKind::IncompleteSample => write!(f, "FFmpeg returned an incomplete PCM sample"),
         }
-    }
-}
-
-trait IntoOk<T> {
-    fn into_ok<I>(self) -> Result<T, I>;
-}
-impl<T> IntoOk<T> for T {
-    fn into_ok<I>(self) -> Result<T, I> {
-        Ok(self)
     }
 }
 
@@ -248,7 +248,13 @@ impl VideoDecoderFFmpegBinary {
         receiver: impl super::AudioReceiver<Output = T>,
         mut progress_handler: impl super::ProgressHandler,
     ) -> Result<T, DecoderError> {
-        let file_path_buf: PathBuf = file_path.as_ref().into();
+        let file_path_buf = file_path
+            .as_ref()
+            .canonicalize()
+            .map_err(DecoderErrorKind::InvalidInput)?;
+        if !file_path_buf.is_file() {
+            return Err(DecoderErrorKind::InvalidInput(std::io::Error::other("expected a regular media file")).into());
+        }
 
         let args = vec![
             OsString::from("-v"),
@@ -257,7 +263,7 @@ impl VideoDecoderFFmpegBinary {
             OsString::from("format=duration:stream=index,channels,duration,codec_type"),
             OsString::from("-of"),
             OsString::from("json"),
-            OsString::from(file_path.as_ref()),
+            OsString::from(&file_path_buf),
         ];
 
         let ffprobe_path = ffprobe_path();
@@ -267,30 +273,27 @@ impl VideoDecoderFFmpegBinary {
                 DecoderErrorKind::ExtractingMetadataFailed {
                     file_path: file_path_buf.clone(),
                     cmd_path: ffprobe_path.clone(),
-                    args: args,
+                    args,
                 }
                 .with_source(source)
             })?;
 
-        let mut audio_streams = metadata
+        let audio_streams: Vec<_> = metadata
             .streams
             .into_iter()
-            .filter(|s| s.codec_type == CodecType::Audio && s.channels.is_some());
+            .filter(|s| s.codec_type == CodecType::Audio && s.channels.is_some_and(|channels| channels > 0))
+            .collect();
 
         let best_stream_opt = match audio_index {
-            None => audio_streams.min_by_key(|s| s.channels.unwrap()),
-            Some(ai) => audio_streams.find(|s| s.index == ai),
+            None => audio_streams.iter().min_by_key(|s| s.channels),
+            Some(ai) => audio_streams.iter().find(|s| s.index == ai),
         };
 
-        let best_stream: Stream;
-        match best_stream_opt {
-            Some(x) => best_stream = x,
-            None => {
-                return Err(DecoderError::from(DecoderErrorKind::NoAudioStream {
-                    path: file_path.as_ref().into(),
-                }));
-            }
-        }
+        let best_stream = best_stream_opt.ok_or_else(|| DecoderErrorKind::NoAudioStream {
+            path: file_path.as_ref().into(),
+            index: audio_index,
+            available: audio_streams.iter().map(|s| s.index).collect(),
+        })?;
 
         let ffmpeg_path = ffmpeg_path();
 
@@ -298,14 +301,18 @@ impl VideoDecoderFFmpegBinary {
             // only print errors
             OsString::from("-v"),
             OsString::from("error"),
-            // "yes" -> disables user interaction
-            OsString::from("-y"),
+            OsString::from("-nostdin"),
+            // Keep the selected track on the same timeline as the video.
+            OsString::from("-copyts"),
+            OsString::from("-start_at_zero"),
             // input file
             OsString::from("-i"),
-            file_path.as_ref().into(),
+            OsString::from(&file_path_buf),
             // select stream
             OsString::from("-map"),
             format!("0:{}", best_stream.index).into(),
+            OsString::from("-af"),
+            OsString::from("aresample=async=1:first_pts=0"),
             // audio codec: 16-bit signed little endian
             OsString::from("-acodec"),
             OsString::from("pcm_s16le"),
@@ -322,32 +329,24 @@ impl VideoDecoderFFmpegBinary {
             OsString::from("-"),
         ];
 
-        let format_opt: Option<Format> = metadata.format;
-
-        // `.mkv` containers do not store duration info in streams, only the format information does contain it
-        let duration_str = best_stream
+        let parse_duration = |value: &str| value.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
+        let duration = best_stream
             .duration
-            .or_else(|| format_opt.and_then(|format| format.duration))
-            .ok_or_else(|| DecoderError::from(DecoderErrorKind::NoDurationInformation))?;
-
-        let duration = duration_str
-            .parse::<f64>()
-            .map_err(|source| DecoderErrorKind::FailedToParseDuration { s: duration_str }.with_source(source))?;
-
-        let num_samples: i64 = (duration * 8000.0) as i64 / PROGRESS_PRESCALER;
+            .as_deref()
+            .and_then(parse_duration)
+            .or_else(|| metadata.format.as_ref()?.duration.as_deref().and_then(parse_duration));
+        let num_samples = duration.map_or(0, |duration| (duration * 8000.0) as i64 / PROGRESS_PRESCALER);
 
         progress_handler.init(num_samples);
 
-        return Self::extract_audio_stream(receiver, progress_handler, ffmpeg_path.clone(), &args)
-            .map_err(|source| {
-                DecoderErrorKind::FailedExtractingAudio {
-                    file_path: file_path_buf.clone(),
-                    cmd_path: ffmpeg_path.clone(),
-                    args: args,
-                }
-                .with_source(source)
-            })?
-            .into_ok();
+        Self::extract_audio_stream(receiver, progress_handler, ffmpeg_path.clone(), &args).map_err(|source| {
+            DecoderErrorKind::FailedExtractingAudio {
+                file_path: file_path_buf.clone(),
+                cmd_path: ffmpeg_path.clone(),
+                args,
+            }
+            .with_source(source)
+        })
     }
 
     fn extract_audio_stream<T>(
@@ -379,22 +378,13 @@ impl VideoDecoderFFmpegBinary {
         }
 
         let mut data: Vec<u8> = std::vec::from_elem(0, STDOUT_BUFFER_BYTES);
-        let data2_cap = 1024 * 1024;
-        let mut data2: Vec<i16> = Vec::with_capacity(data2_cap);
         let mut parser_state: ParserState = ParserState::Start;
         let mut progress_prescaler_counter = 0;
 
         loop {
-            // improves performance by allowing ffmpeg to generate more data in pipe
-            // TODO: an async tokio read might also have the same effect (without being as machine dependent)
-            //  -> too low: does not do anything (+some otherhead)
-            //  -> too high: slows down computaton because ffmpeg has to wait for this process to read
-            //std::thread::sleep(Duration::from_nanos(1000));
-
             let read_bytes = stdout
                 .read(&mut data)
                 .map_err(|source| DecoderErrorKind::ReadError.with_source(source))?;
-            //println!("{}", read_bytes);
 
             if read_bytes == 0 {
                 match ffmpeg_process
@@ -408,19 +398,18 @@ impl VideoDecoderFFmpegBinary {
                     .code()
                 {
                     Some(0) => {
-                        receiver
-                            .push_samples(&data2)
-                            .map_err(|source| DecoderErrorKind::AudioSegmentProcessingFailed.with_source(source))?;
-                        data2.clear();
+                        if matches!(parser_state, ParserState::SingleByte(_)) {
+                            return Err(DecoderErrorKind::IncompleteSample.into());
+                        }
                         progress_handler.finish();
-                        return Ok(receiver
+                        return receiver
                             .finish()
-                            .map_err(|source| DecoderErrorKind::AudioSegmentProcessingFailed.with_source(source))?);
+                            .map_err(|source| DecoderErrorKind::AudioSegmentProcessingFailed.with_source(source));
                     }
                     code @ Some(_) | code @ None => {
                         let error_code_err: DecoderErrorKind = DecoderErrorKind::ProcessErrorCode {
                             cmd_path: ffmpeg_path,
-                            code: code,
+                            code,
                         };
 
                         let stderr_data = stderr_reader
@@ -455,13 +444,7 @@ impl VideoDecoderFFmpegBinary {
                             progress_prescaler_counter = 0;
                         }
 
-                        progress_prescaler_counter = progress_prescaler_counter + 1;
-
-                        /*data2.push(sample);
-                        if data2.len() == data2_cap {
-                            receiver.push_samples(&data2);
-                            data2.clear();
-                        }*/
+                        progress_prescaler_counter += 1;
                         parser_state = ParserState::Start;
                     }
                 }

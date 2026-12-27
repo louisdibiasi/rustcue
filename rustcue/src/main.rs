@@ -15,10 +15,6 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-#![allow(unknown_lints)] // for clippy
-
-// TODO: search for unsafe, panic, unimplemented
-
 // Alg* stands for algorithm (the internal alass algorithm types)
 
 mod console;
@@ -32,11 +28,13 @@ use std::result::Result;
 use std::str::FromStr;
 
 use subparse::timetypes::*;
-use subparse::{SubtitleEntry, SubtitleFileInterface, SubtitleFormat};
+use subparse::{SubtitleFileInterface, SubtitleFormat};
 
 use rustcue::errors::*;
 use rustcue::folder::Outcome;
 use rustcue::*;
+
+const MAX_SPEED_OPTIMIZATION: f64 = 1000.0;
 
 /// Does reading, parsing and nice error handling for a f64 clap parameter.
 fn unpack_clap_number_f64(
@@ -82,7 +80,7 @@ fn unpack_optional_clap_number_usize(
                 }
                 .with_source(source)
             })
-            .map(|v| Some(v)),
+            .map(Some),
     }
 }
 
@@ -140,17 +138,20 @@ struct Arguments {
 }
 
 fn command() -> Command {
-    Command::new(PKG_NAME.unwrap_or("unkown (not compiled with cargo)"))
+    Command::new(PKG_NAME.unwrap_or("rustcue"))
         .version(PKG_VERSION.unwrap_or("unknown (not compiled with cargo)"))
         .about(PKG_DESCRIPTION.unwrap_or("unknown (not compiled with cargo)"))
         .arg(Arg::new("reference-file")
-            .help("Path to the reference subtitle or video file")
+            .value_parser(value_parser!(PathBuf))
+            .help("Video, audio, or correctly timed subtitle file")
             .required_unless_present("folder"))
         .arg(Arg::new("incorrect-sub-file")
-            .help("Path to the incorrect subtitle file")
+            .value_parser(value_parser!(PathBuf))
+            .help("Subtitle file to fix")
             .required_unless_present("folder"))
         .arg(Arg::new("output-file-path")
-            .help("Path to corrected subtitle file")
+            .value_parser(value_parser!(PathBuf))
+            .help("Path for the corrected subtitle file")
             .required_unless_present("folder"))
         .arg(Arg::new("folder")
             .short('f')
@@ -162,28 +163,32 @@ fn command() -> Command {
         .arg(Arg::new("split-penalty")
             .short('p')
             .long("split-penalty")
-            .value_name("floating point number from 0 to 1000")
-            .help("Determines how eager the algorithm is to avoid splitting of the subtitles. 1000 means that all lines will be shifted by the same offset, while 0.01 will produce MANY segments with different offsets. Values from 1 to 20 are the most useful.")
+            .value_name("0-1000")
+            .help("Higher values discourage timing jumps. Use 1 to 20 for typical adjustments. Use --no-split to force one offset.")
+            .allow_negative_numbers(true)
             .default_value("7"))
         .arg(Arg::new("interval")
             .short('i')
             .long("interval")
-            .value_name("integer in milliseconds")
-            .help("The smallest recognized time interval, smaller numbers make the alignment more accurate, greater numbers make aligning faster.")
+            .value_name("MS")
+            .help("Positive alignment time step in milliseconds. Larger steps trade precision for speed.")
+            .allow_negative_numbers(true)
             .default_value("1"))
         .arg(Arg::new("allow-negative-timestamps")
             .short('n')
             .long("allow-negative-timestamps")
             .action(ArgAction::SetTrue)
-            .help("Negative timestamps can lead to problems with the output file, so by default 0 will be written instead. This option allows you to disable this behavior."))
+            .help("Keep negative cue times. By default, cues that start before zero move to zero and keep their duration."))
         .arg(Arg::new("sub-fps-ref")
             .long("sub-fps-ref")
-            .value_name("floating-point number in frames-per-second")
+            .value_name("FPS")
+            .allow_negative_numbers(true)
             .default_value("30")
             .help("Specifies the frames-per-second for the accompanying video of MicroDVD `.sub` files (MicroDVD `.sub` files store timing information as frame numbers). Only affects the reference subtitle file."))
         .arg(Arg::new("sub-fps-inc")
             .long("sub-fps-inc")
-            .value_name("floating-point number in frames-per-second")
+            .value_name("FPS")
+            .allow_negative_numbers(true)
             .default_value("30")
             .help("Specifies the frames-per-second for the accompanying video of MicroDVD `.sub` files (MicroDVD `.sub` files store timing information as frame numbers). Only affects the incorrect subtitle file."))
         .arg(Arg::new("encoding-ref")
@@ -199,36 +204,35 @@ fn command() -> Command {
         .arg(Arg::new("speed-optimization")
             .long("speed-optimization")
             .short('O')
-            .value_name("path")
+            .value_name("NUMBER")
             .default_value("1")
-            .help("(greatly) speeds up synchronization by sacrificing some accuracy; set to 0 to disable speed optimization")
-            .required(false)
+            .help("Trade accuracy for speed (0–1000). Set to 0 for the full search.")
+            .allow_negative_numbers(true)
             )
         .arg(Arg::new("no-split")
-            .help("synchronize subtitles without looking for splits/breaks - this mode is much faster; use it if the whole file is off by the same amount, above all if the default moves some lines far away because no speech was detected near them")
+            .help("Apply one offset to all cues. Use for a uniform delay or when missing speech causes incorrect splits.")
             .short('l')
             .long("no-split")
             .action(ArgAction::SetTrue)
         )
         .arg(Arg::new("disable-fps-guessing")
-            .help("disables guessing and correcting of framerate differences between reference file and input file")
+            .help("Skip framerate detection and correction")
             .short('g')
             .long("disable-fps-guessing")
             .action(ArgAction::SetTrue)
             .alias("disable-framerate-guessing")
         )
         .arg(Arg::new("match-all-lines")
-            .help("also use song lyrics, sound descriptions and ASS signs for matching; by default they are ignored while matching and moved along with the neighbouring lines")
+            .help("Include lyrics, sound descriptions and ASS signs when matching cues")
             .long("match-all-lines")
             .action(ArgAction::SetTrue)
         )
-        .arg(Arg::new("audio-index")
-            .help("specifies the audio index in the reference video file")
+        .arg(Arg::new("index")
+            .help("Use this absolute FFprobe stream index for audio. By default, use the track with the fewest channels.")
             .long("index")
-            .value_name("audio-index")
-            .required(false)
+            .value_name("STREAM")
         )
-        .after_help("This program works with .srt, .ass/.ssa, .idx and .sub files. The corrected file will have the same format as the incorrect file.")
+        .after_help("Formats: SRT, ASS/SSA, VobSub IDX and MicroDVD SUB. The output uses the source format and encoding. Video and audio references require FFmpeg and FFprobe.")
 }
 
 /// Shown instead of an error about missing arguments.
@@ -256,9 +260,9 @@ fn parse_args() -> Result<(Job, Arguments), InputArgumentsError> {
     let job = match matches.get_one::<PathBuf>("folder") {
         Some(folder) => Job::Folder(folder.clone()),
         None => Job::SingleFile {
-            reference: matches.get_one::<String>("reference-file").unwrap().into(),
-            incorrect: matches.get_one::<String>("incorrect-sub-file").unwrap().into(),
-            output: matches.get_one::<String>("output-file-path").unwrap().into(),
+            reference: matches.get_one::<PathBuf>("reference-file").unwrap().clone(),
+            incorrect: matches.get_one::<PathBuf>("incorrect-sub-file").unwrap().clone(),
+            output: matches.get_one::<PathBuf>("output-file-path").unwrap().clone(),
         },
     };
 
@@ -272,7 +276,7 @@ fn parse_args() -> Result<(Job, Arguments), InputArgumentsError> {
     }
 
     let split_penalty: f64 = unpack_clap_number_f64(&matches, "split-penalty")?;
-    if split_penalty < 0.0 || split_penalty > 1000.0 {
+    if !(0.0..=1000.0).contains(&split_penalty) {
         return Err(InputArgumentsErrorKind::ValueNotInRange {
             argument_name: "split-penalty".to_string(),
             value: split_penalty,
@@ -283,21 +287,44 @@ fn parse_args() -> Result<(Job, Arguments), InputArgumentsError> {
     }
 
     let speed_optimization: f64 = unpack_clap_number_f64(&matches, "speed-optimization")?;
-    if speed_optimization < 0.0 {
+    if speed_optimization.is_sign_negative() && speed_optimization != 0.0 {
         return Err(InputArgumentsErrorKind::ExpectedNonNegativeNumber {
             argument_name: "speed-optimization".to_string(),
             value: speed_optimization,
         }
         .into());
     }
+    if !(0.0..=MAX_SPEED_OPTIMIZATION).contains(&speed_optimization) {
+        return Err(InputArgumentsErrorKind::ValueNotInRange {
+            argument_name: "speed-optimization".into(),
+            value: speed_optimization,
+            min: 0.0,
+            max: MAX_SPEED_OPTIMIZATION,
+        }
+        .into());
+    }
+    let microdvd_fps = |option| -> Result<f64, InputArgumentsError> {
+        let fps = unpack_clap_number_f64(&matches, option)?;
+        if (MIN_FPS..=MAX_FPS).contains(&fps) {
+            Ok(fps)
+        } else {
+            Err(InputArgumentsErrorKind::ValueNotInRange {
+                argument_name: option.into(),
+                value: fps,
+                min: MIN_FPS,
+                max: MAX_FPS,
+            }
+            .into())
+        }
+    };
 
     let no_split_mode: bool = matches.get_flag("no-split");
 
     let args = Arguments {
         interval,
         split_penalty,
-        sub_fps_ref: unpack_clap_number_f64(&matches, "sub-fps-ref")?,
-        sub_fps_inc: unpack_clap_number_f64(&matches, "sub-fps-inc")?,
+        sub_fps_ref: microdvd_fps("sub-fps-ref")?,
+        sub_fps_inc: microdvd_fps("sub-fps-inc")?,
         allow_negative_timestamps: matches.get_flag("allow-negative-timestamps"),
         encoding_ref: get_encoding(&matches, "encoding-ref")?,
         encoding_inc: get_encoding(&matches, "encoding-inc")?,
@@ -309,12 +336,16 @@ fn parse_args() -> Result<(Job, Arguments), InputArgumentsError> {
         } else {
             Some(speed_optimization)
         },
-        audio_index: unpack_optional_clap_number_usize(&matches, "audio-index")?,
+        audio_index: unpack_optional_clap_number_usize(&matches, "index")?,
     };
     Ok((job, args))
 }
 
 fn prepare_reference_file(path: &Path, args: &Arguments) -> anyhow::Result<InputFileHandler> {
+    anyhow::ensure!(
+        args.audio_index.is_none() || !is_subtitle_path(path),
+        "--index selects an audio stream and requires a video or audio reference"
+    );
     let mut ref_file = InputFileHandler::open(
         path,
         args.audio_index,
@@ -338,6 +369,18 @@ fn prepare_reference_file(path: &Path, args: &Arguments) -> anyhow::Result<Input
         warn_about_guessed_encoding(path, subtitles, "encoding-ref");
     }
     ref_file.filter_video_with_min_span_length_ms(500);
+    match &ref_file {
+        InputFileHandler::Subtitle(_) => anyhow::ensure!(
+            ref_file.timespans().iter().any(|span| span.start < span.end),
+            "reference subtitle '{}' has no cues with usable timing",
+            path.display()
+        ),
+        InputFileHandler::Video(_) => anyhow::ensure!(
+            !ref_file.timespans().is_empty(),
+            "no speech detected in the selected audio track of '{}'. For multi-track media, try --index",
+            path.display()
+        ),
+    }
 
     Ok(ref_file)
 }
@@ -374,24 +417,13 @@ fn sync_folder(folder: &Path, args: &Arguments) -> anyhow::Result<()> {
         &plan,
         |video| {
             println!();
-            let reference = prepare_reference_file(video, args)?;
-            anyhow::ensure!(
-                !reference.timespans().is_empty(),
-                "found no speech in '{}'",
-                video.display()
-            );
-            Ok(reference)
+            prepare_reference_file(video, args)
         },
         |video, reference, subtitle, original| {
             println!();
             let inc_file =
                 SubtitleFileHandler::parse_sub_file(subtitle, original, args.encoding_inc, args.sub_fps_inc)?;
             warn_about_guessed_encoding(subtitle, &inc_file, "encoding-inc");
-            anyhow::ensure!(
-                !inc_file.timespans().is_empty(),
-                "'{}' has no subtitle lines",
-                subtitle.display()
-            );
             let synchronized = synchronize(video, reference, subtitle, inc_file, args)?;
             Ok(if synchronized.was_in_sync {
                 original.to_vec()
@@ -460,10 +492,10 @@ fn sync_file(
         let debug_file = subparse::SrtFile::create(lines)
             .map_err(|source| TopLevelErrorKind::FailedToInstantiateSubtitleFile.with_source(subparse_error(source)))?;
 
-        write_data_to_file(
-            output_file_path,
-            debug_file.to_data().unwrap(), // error handling
-        )?;
+        let data = debug_file
+            .to_data()
+            .map_err(|source| TopLevelErrorKind::FailedToGenerateSubtitleData.with_source(subparse_error(source)))?;
+        write_data_to_file(output_file_path, data)?;
 
         return Ok(());
     }
@@ -472,8 +504,10 @@ fn sync_file(
     let inc_file = SubtitleFileHandler::open_sub_file(incorrect_file_path, args.encoding_inc, args.sub_fps_inc)?;
     warn_about_guessed_encoding(incorrect_file_path, &inc_file, "encoding-inc");
 
-    let ref_file = prepare_reference_file(reference_file_path, args)?;
-
+    anyhow::ensure!(
+        inc_file.can_retime(),
+        "cannot retime a binary VobSub .sub file; use its matching .idx file"
+    );
     let output_file_format = inc_file.file_format();
 
     // this program internally stores the files in a non-destructable way (so
@@ -489,6 +523,7 @@ fn sync_file(
         .into());
     }
 
+    let ref_file = prepare_reference_file(reference_file_path, args)?;
     let synchronized = synchronize(reference_file_path, &ref_file, incorrect_file_path, inc_file, args)?;
     write_data_to_file(output_file_path, synchronized.data)?;
 
@@ -510,6 +545,11 @@ fn synchronize(
     args: &Arguments,
 ) -> anyhow::Result<Synchronized> {
     let output_file_format = inc_file.file_format();
+    anyhow::ensure!(
+        inc_file.timespans().iter().any(|span| span.start < span.end),
+        "subtitle '{}' has no cues with usable timing",
+        incorrect_file_path.display()
+    );
 
     let (inc_mask, ref_mask) = if args.match_all_lines {
         (
@@ -538,6 +578,12 @@ fn synchronize(
         timings_to_alg_timespans(&inc_matched_timespans, args.interval);
     let ref_aligner_timespans: Vec<rustcue_core::TimeSpan> =
         timings_to_alg_timespans(&ref_matched_timespans, args.interval);
+    anyhow::ensure!(
+        [&inc_aligner_timespans, &ref_aligner_timespans]
+            .into_iter()
+            .all(|spans| spans.iter().any(|span| span.start < span.end)),
+        "no usable cue durations for matching; check the input or use a smaller --interval"
+    );
 
     let mut fps_scaling_factor = 1.;
     if args.guess_fps_ratio {
@@ -574,8 +620,8 @@ fn synchronize(
         incorrect_file_path.display(),
         reference_file_path.display()
     );
-    let alg_deltas;
-    if args.no_split_mode {
+
+    let alg_deltas = if args.no_split_mode {
         let num_inc_timespancs = inc_aligner_timespans.len();
 
         let alg_delta = rustcue_core::align_nosplit(
@@ -586,9 +632,9 @@ fn synchronize(
         )
         .0;
 
-        alg_deltas = std::vec::from_elem(alg_delta, num_inc_timespancs);
+        std::vec::from_elem(alg_delta, num_inc_timespancs)
     } else {
-        alg_deltas = align(
+        align(
             &ref_aligner_timespans,
             &inc_aligner_timespans,
             args.split_penalty,
@@ -596,8 +642,8 @@ fn synchronize(
             rustcue_core::standard_scoring,
             ProgressInfo::new(1, Some(align_start_msg)),
         )
-        .0;
-    }
+        .0
+    };
     let alg_deltas = line_filter::spread_to_all_lines(&alg_deltas, inc_file.timespans(), &inc_mask);
     let deltas = alg_deltas_to_timing_deltas(&alg_deltas, args.interval);
 
@@ -635,15 +681,6 @@ fn synchronize(
 
     println!();
 
-    if ref_file.timespans().is_empty() {
-        println!("warn: reference file has no subtitle lines");
-        println!();
-    }
-    if inc_file.timespans().is_empty() {
-        println!("warn: file with incorrect subtitles has no lines");
-        println!();
-    }
-
     fn scaled_timespan(ts: TimeSpan, fps_scaling_factor: f64) -> TimeSpan {
         TimeSpan::new(
             TimePoint::from_msecs((ts.start.msecs() as f64 * fps_scaling_factor) as i64),
@@ -666,14 +703,14 @@ fn synchronize(
             );
         } else {
             println!(
-                "warn: negative subtitles will therefore moved to the start of the subtitle file by default; pass '-n' or '--allow-negative-timestamps' to disable this behavior",
+                "warn: cues that start before zero will move to zero and keep their duration; pass --allow-negative-timestamps to keep their times",
             );
 
             for corrected_timespan in &mut corrected_timespans {
                 if corrected_timespan.start.is_negative() {
                     let offset = subparse::timetypes::TimePoint::from_secs(0) - corrected_timespan.start;
-                    corrected_timespan.start = corrected_timespan.start + offset;
-                    corrected_timespan.end = corrected_timespan.end + offset;
+                    corrected_timespan.start += offset;
+                    corrected_timespan.end += offset;
                 }
             }
         }
@@ -689,19 +726,9 @@ fn synchronize(
     let was_in_sync = folder::is_already_in_sync(inc_file.timespans(), &corrected_timespans);
 
     // incorrect file -> correct file
-    let shifted_timespans: Vec<SubtitleEntry> = corrected_timespans
-        .into_iter()
-        .map(|timespan| SubtitleEntry::from(timespan))
-        .collect();
-
-    let mut correct_file = inc_file.into_subtitle_file();
-    correct_file
-        .update_subtitle_entries(&shifted_timespans)
-        .map_err(|source| TopLevelErrorKind::FailedToUpdateSubtitle.with_source(subparse_error(source)))?;
-
-    let data = correct_file
-        .to_data()
-        .map_err(|source| TopLevelErrorKind::FailedToGenerateSubtitleData.with_source(subparse_error(source)))?;
+    let data = inc_file
+        .retime(&corrected_timespans)
+        .map_err(|source| TopLevelErrorKind::FailedToGenerateSubtitleData.with_source(source))?;
 
     Ok(Synchronized { data, was_in_sync })
 }

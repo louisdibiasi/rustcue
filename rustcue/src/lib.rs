@@ -14,21 +14,18 @@ pub mod errors;
 pub mod folder;
 pub mod line_filter;
 mod srt_repair;
+mod subtitle;
 mod text_decoding;
 pub mod video_decoder;
 
 use subparse::timetypes::*;
-use subparse::{SubtitleFile, SubtitleFormat, get_subtitle_format_err, parse_bytes, parse_str};
+use subparse::{SubtitleFormat, get_subtitle_format_err, parse_bytes};
+
+pub use subtitle::{MAX_FPS, MIN_FPS};
 
 pub const PKG_VERSION: Option<&'static str> = option_env!("CARGO_PKG_VERSION");
 pub const PKG_NAME: Option<&'static str> = option_env!("CARGO_PKG_NAME");
 pub const PKG_DESCRIPTION: Option<&'static str> = option_env!("CARGO_PKG_DESCRIPTION");
-
-/*#[derive(Debug, Clone, PartialEq, Eq, Copy)]
-pub enum VideoFileFormat {
-    /// we don't need to differentiate between video file formats in current code
-    NotImplemented,
-}*/
 
 pub struct NoProgressInfo {}
 
@@ -54,7 +51,7 @@ pub struct ProgressInfo {
 impl ProgressInfo {
     pub fn new(prescaler: i64, init_msg: Option<String>) -> ProgressInfo {
         ProgressInfo {
-            init_msg: init_msg,
+            init_msg,
             prescaler,
             counter: 0,
             progress_bar: None,
@@ -76,7 +73,7 @@ impl ProgressInfo {
     }
 
     fn inc(&mut self) {
-        self.counter = self.counter + 1;
+        self.counter += 1;
         if self.counter == self.prescaler {
             self.progress_bar.as_ref().unwrap().inc(1);
             self.counter = 0;
@@ -113,36 +110,70 @@ impl video_decoder::ProgressHandler for ProgressInfo {
 }
 
 pub fn read_file_to_bytes(path: &Path) -> std::result::Result<Vec<u8>, FileOperationError> {
-    let mut file = File::open(path).map_err(|source| {
+    const MAX_SUBTITLE_BYTES: u64 = 64 * 1024 * 1024;
+    let file = File::open(path).map_err(|source| {
         FileOperationErrorKind::FileOpen {
             path: path.to_path_buf(),
         }
         .with_source(source)
     })?;
-    let mut v = Vec::new();
-    file.read_to_end(&mut v).map_err(|source| {
+    let read_error = |source| {
         FileOperationErrorKind::FileRead {
             path: path.to_path_buf(),
         }
         .with_source(source)
-    })?;
-    Ok(v)
+    };
+    let meta = file.metadata().map_err(read_error)?;
+    let size_error = || std::io::Error::other("subtitle exceeds the 64 MiB size limit");
+    if !meta.is_file() {
+        return Err(read_error(std::io::Error::other("expected a regular subtitle file")));
+    }
+    if meta.len() > MAX_SUBTITLE_BYTES {
+        return Err(read_error(size_error()));
+    }
+    let mut data = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_SUBTITLE_BYTES + 1)
+        .read_to_end(&mut data)
+        .map_err(read_error)?;
+    if data.len() as u64 > MAX_SUBTITLE_BYTES {
+        return Err(read_error(size_error()));
+    }
+    Ok(data)
 }
 
 pub fn write_data_to_file(path: &Path, d: Vec<u8>) -> std::result::Result<(), FileOperationError> {
-    let mut file = File::create(path).map_err(|source| {
-        FileOperationErrorKind::FileOpen {
-            path: path.to_path_buf(),
-        }
-        .with_source(source)
-    })?;
-    file.write_all(&d).map_err(|source| {
+    let write_error = |source| {
         FileOperationErrorKind::FileWrite {
             path: path.to_path_buf(),
         }
         .with_source(source)
-    })?;
-    Ok(())
+    };
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = parent.canonicalize().map_err(write_error)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| write_error(std::io::Error::other("expected an output filename")))?;
+    let output = parent.join(name);
+    let existing = match std::fs::symlink_metadata(&output) {
+        Ok(meta) if meta.is_file() && !meta.permissions().readonly() => Some(meta.permissions()),
+        Ok(_) => {
+            return Err(write_error(std::io::Error::other(
+                "output must be a writable, regular file",
+            )));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(write_error(error)),
+    };
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(write_error)?;
+    file.write_all(&d).map_err(write_error)?;
+    if let Some(permissions) = existing {
+        file.as_file().set_permissions(permissions).map_err(write_error)?;
+    }
+    file.as_file().sync_all().map_err(write_error)?;
+    file.persist(output).map(drop).map_err(|error| write_error(error.error))
 }
 
 /// The extension of `path` in lower case, so that `movie.SRT` is treated like `movie.srt`.
@@ -153,7 +184,7 @@ pub fn lowercase_extension(path: &Path) -> Option<OsString> {
 /// Whether the file is read as subtitles; anything else is read as a video or audio file.
 pub fn is_subtitle_path(path: &Path) -> bool {
     lowercase_extension(path).is_some_and(|extension| {
-        ["srt", "vob", "idx", "ass", "ssa", "sub"]
+        ["srt", "idx", "ass", "ssa", "sub"]
             .iter()
             .any(|known| extension == *known)
     })
@@ -214,13 +245,13 @@ pub fn get_subtitle_delta_groups(mut v: Vec<(AlgTimeDelta, TimeSpan)>) -> Vec<(A
 }
 
 pub enum InputFileHandler {
-    Subtitle(SubtitleFileHandler),
+    Subtitle(Box<SubtitleFileHandler>),
     Video(VideoFileHandler),
 }
 
 pub struct SubtitleFileHandler {
     file_format: subparse::SubtitleFormat,
-    subtitle_file: SubtitleFile,
+    text: Option<subtitle::TextSubtitle>,
     subparse_timespans: Vec<subparse::timetypes::TimeSpan>,
     lines_to_match: Vec<bool>,
     guessed_encoding: Option<&'static str>,
@@ -232,7 +263,7 @@ impl SubtitleFileHandler {
         sub_encoding: Option<&'static Encoding>,
         sub_fps: f64,
     ) -> Result<SubtitleFileHandler, InputSubtitleError> {
-        let sub_data = read_file_to_bytes(file_path.as_ref()).map_err(|source| {
+        let sub_data = read_file_to_bytes(file_path).map_err(|source| {
             InputSubtitleErrorKind::ReadingSubtitleFileFailed(file_path.to_path_buf()).with_source(source)
         })?;
         Self::parse_sub_file(file_path, &sub_data, sub_encoding, sub_fps)
@@ -249,51 +280,40 @@ impl SubtitleFileHandler {
             InputSubtitleErrorKind::UnknownSubtitleFormat(file_path.to_path_buf()).with_source(subparse_error(source))
         })?;
 
-        let mut styles = Vec::new();
-        let mut guessed_encoding = None;
-        let parse_result = match file_format {
-            // the only format that is not text
-            SubtitleFormat::VobSubSub => parse_bytes(file_format, sub_data, sub_encoding, sub_fps),
-            _ => text_decoding::decode(sub_data, sub_encoding).and_then(|decoded| {
-                let content = decoded.text;
-                guessed_encoding = decoded.guessed_encoding;
-                if file_format == SubtitleFormat::SubStationAlpha {
-                    styles = line_filter::ass_styles(&content);
-                }
-                match parse_str(file_format, &content, sub_fps) {
-                    Err(_) if file_format == SubtitleFormat::SubRip => {
-                        parse_str(file_format, &srt_repair::repair(&content), sub_fps)
-                    }
-                    result => result,
-                }
-            }),
-        };
-        let parsed_subtitle_data: SubtitleFile = parse_result.map_err(|source| {
-            InputSubtitleErrorKind::ParsingSubtitleFailed(file_path.to_path_buf()).with_source(subparse_error(source))
-        })?;
-
-        let (subparse_timespans, texts): (Vec<subparse::timetypes::TimeSpan>, Vec<Option<String>>) =
-            parsed_subtitle_data
+        let parse_error =
+            |source| InputSubtitleErrorKind::ParsingSubtitleFailed(file_path.to_path_buf()).with_source(source);
+        if file_format == SubtitleFormat::VobSubSub {
+            let parsed = parse_bytes(file_format, sub_data, sub_encoding, sub_fps)
+                .map_err(|error| parse_error(subparse_error(error)))?;
+            let subparse_timespans: Vec<_> = parsed
                 .get_subtitle_entries()
-                .map_err(|source| {
-                    InputSubtitleErrorKind::RetreivingSubtitleLinesFailed(file_path.to_path_buf())
-                        .with_source(subparse_error(source))
-                })?
+                .map_err(|error| parse_error(subparse_error(error)))?
                 .into_iter()
-                .map(|subentry| {
-                    let timespan = subentry.timespan;
-                    let ordered = TimeSpan::new(min(timespan.start, timespan.end), max(timespan.start, timespan.end));
-                    (ordered, subentry.line)
+                .map(|entry| {
+                    TimeSpan::new(
+                        min(entry.timespan.start, entry.timespan.end),
+                        max(entry.timespan.start, entry.timespan.end),
+                    )
                 })
-                .unzip();
-        let lines_to_match = line_filter::lines_to_match(file_format, &texts, &styles);
-
-        Ok(SubtitleFileHandler {
-            file_format: file_format,
-            subparse_timespans,
-            lines_to_match,
+                .collect();
+            return Ok(Self {
+                file_format,
+                text: None,
+                lines_to_match: vec![true; subparse_timespans.len()],
+                subparse_timespans,
+                guessed_encoding: None,
+            });
+        }
+        let decoded =
+            text_decoding::decode(sub_data, sub_encoding).map_err(|error| parse_error(subparse_error(error)))?;
+        let guessed_encoding = decoded.guessed_encoding;
+        let mut text = subtitle::TextSubtitle::parse(decoded, file_format, sub_fps).map_err(parse_error)?;
+        Ok(Self {
+            file_format,
+            subparse_timespans: std::mem::take(&mut text.timespans),
+            lines_to_match: std::mem::take(&mut text.matches),
             guessed_encoding,
-            subtitle_file: parsed_subtitle_data,
+            text: Some(text),
         })
     }
 
@@ -315,15 +335,24 @@ impl SubtitleFileHandler {
         self.guessed_encoding
     }
 
-    pub fn into_subtitle_file(self) -> subparse::SubtitleFile {
-        self.subtitle_file
+    pub fn can_retime(&self) -> bool {
+        self.text.is_some()
+    }
+
+    pub fn retime(self, corrected: &[TimeSpan]) -> anyhow::Result<Vec<u8>> {
+        use anyhow::Context;
+        anyhow::ensure!(
+            corrected.len() == self.subparse_timespans.len(),
+            "incorrect number of corrected subtitle cues"
+        );
+        self.text
+            .context("cannot retime a binary VobSub .sub file; use its matching .idx file")?
+            .write(corrected)
     }
 }
 
 pub struct VideoFileHandler {
-    //video_file_format: VideoFileFormat,
     subparse_timespans: Vec<subparse::timetypes::TimeSpan>,
-    //aligner_timespans: Vec<rustcue_core::TimeSpan>,
 }
 
 impl VideoFileHandler {
@@ -338,7 +367,6 @@ impl VideoFileHandler {
         audio_index: Option<usize>,
         video_decode_progress: impl video_decoder::ProgressHandler,
     ) -> Result<VideoFileHandler, InputVideoError> {
-        //video_decoder::VideoDecoder::decode(file_path, );
         use webrtc_vad::*;
 
         struct WebRtcFvad {
@@ -351,7 +379,7 @@ impl VideoFileHandler {
             type Error = InputVideoError;
 
             fn push_samples(&mut self, samples: &[i16]) -> Result<(), InputVideoError> {
-                // the chunked audio receiver should only provide 10ms of 8000kHz -> 80 samples
+                // Each frame holds 10 ms of audio at 8 kHz.
                 assert!(samples.len() == 80);
 
                 let is_voice = self
@@ -388,8 +416,6 @@ impl VideoFileHandler {
         let mut voice_segments: Vec<(i64, i64)> = Vec::new();
         let mut voice_segment_start: i64 = 0;
 
-        let combine_with_distance_lower_than = 0 / 10;
-
         let mut last_segment_end: i64 = 0;
         let mut already_saved_span = true;
 
@@ -403,8 +429,7 @@ impl VideoFileHandler {
                     already_saved_span = false;
                 }
             } else {
-                // not a voice segment
-                if i - last_segment_end >= combine_with_distance_lower_than && !already_saved_span {
+                if !already_saved_span {
                     voice_segments.push((voice_segment_start, last_segment_end));
                     already_saved_span = true;
                 }
@@ -421,10 +446,7 @@ impl VideoFileHandler {
             })
             .collect();
 
-        Ok(VideoFileHandler {
-            //video_file_format: VideoFileFormat::NotImplemented,
-            subparse_timespans,
-        })
+        Ok(VideoFileHandler { subparse_timespans })
     }
 
     pub fn filter_with_min_span_length_ms(&mut self, min_vad_span_length_ms: i64) {
@@ -450,23 +472,14 @@ impl InputFileHandler {
         video_decode_progress: impl video_decoder::ProgressHandler,
     ) -> Result<InputFileHandler, InputFileError> {
         if is_subtitle_path(file_path) {
-            return Ok(SubtitleFileHandler::open_sub_file(file_path, sub_encoding, sub_fps)
-                .map(|v| InputFileHandler::Subtitle(v))
-                .map_err(|source| InputFileErrorKind::SubtitleFile(file_path.to_path_buf()).with_source(source))?);
+            return SubtitleFileHandler::open_sub_file(file_path, sub_encoding, sub_fps)
+                .map(|handler| InputFileHandler::Subtitle(Box::new(handler)))
+                .map_err(|source| InputFileErrorKind::SubtitleFile(file_path.to_path_buf()).with_source(source));
         }
 
-        return Ok(
-            VideoFileHandler::open_video_file(file_path, audio_index, video_decode_progress)
-                .map(|v| InputFileHandler::Video(v))
-                .map_err(|source| InputFileErrorKind::VideoFile(file_path.to_path_buf()).with_source(source))?,
-        );
-    }
-
-    pub fn into_subtitle_file(self) -> Option<SubtitleFile> {
-        match self {
-            InputFileHandler::Video(_) => None,
-            InputFileHandler::Subtitle(sub_handler) => Some(sub_handler.subtitle_file),
-        }
+        VideoFileHandler::open_video_file(file_path, audio_index, video_decode_progress)
+            .map(InputFileHandler::Video)
+            .map_err(|source| InputFileErrorKind::VideoFile(file_path.to_path_buf()).with_source(source))
     }
 
     pub fn timespans(&self) -> &[subparse::timetypes::TimeSpan] {
@@ -581,22 +594,11 @@ pub fn guess_fps_ratio(
 }
 
 pub fn print_error_chain(error: anyhow::Error) {
-    let show_bt_opt = std::env::vars()
-        .find(|(key, _)| key == "RUST_BACKTRACE")
-        .map(|(_, value)| value);
-    let show_bt = show_bt_opt != None && show_bt_opt != Some("0".to_string());
-
-    println!("error: {}", error);
-    if show_bt {
-        println!("stack trace: {}", error.backtrace());
-    }
-
+    eprintln!("error: {error}");
     for cause in error.chain().skip(1) {
-        println!("caused by: {}", cause);
+        eprintln!("caused by: {cause}");
     }
-
-    if !show_bt {
-        println!("");
-        println!("not: run with environment variable 'RUST_BACKTRACE=1' for detailed stack traces");
+    if error.backtrace().status() == std::backtrace::BacktraceStatus::Captured {
+        eprintln!("stack trace: {}", error.backtrace());
     }
 }

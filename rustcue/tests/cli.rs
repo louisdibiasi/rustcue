@@ -66,10 +66,10 @@ fn offset_and_scene_splits_keep_the_correct_cue_timings() {
         );
         assert_success(&output);
         if input == "offset" {
-            assert_eq!(
-                fs::read(&output_path).unwrap(),
-                fs::read(data.join("offset.before.srt")).unwrap()
-            );
+            let actual = fs::read(&output_path).unwrap();
+            let previous = fs::read(data.join("offset.before.srt")).unwrap();
+            // Only the old serializer's extra line break differs.
+            assert_eq!(actual, previous.strip_suffix(b"\n").unwrap());
             continue;
         }
 
@@ -279,7 +279,7 @@ fn accepts_blank_lines_and_stray_marks_around_srt_cues() {
         (
             "stray text after the last cue",
             format!("{FIRST}A\n\n{SECOND}<i>end</i>\n"),
-            format!("{FIRST}A\n\n2\n00:00:03,000 --> 00:00:04,000\nB\n<i>end</i>\n\n"),
+            format!("{FIRST}A\n\n2\n00:00:03,000 --> 00:00:04,000\nB\n<i>end</i>\n"),
         ),
     ];
     let scratch = Scratch::new("srt-repair");
@@ -302,7 +302,7 @@ fn accepts_blank_lines_and_stray_marks_around_srt_cues() {
 
 #[test]
 fn keeps_dialogue_that_looks_like_a_cue() {
-    const PRINTED: &str = "Look:\n1984\n00:00:55,000 --> 00:00:57,000\nIt is on the display.";
+    const PRINTED: &str = "Look:\n2\n00:00:55,000 --> 00:00:57,000\nIt is on the display.";
     let valid = TWO_CUE_REFERENCE.replace("\nA\n", &format!("\n{PRINTED}\n"));
     // A stray blank line elsewhere makes the repair necessary.
     let broken = valid.replace("\nB\n", "\nB\n\nC\n");
@@ -332,6 +332,114 @@ fn never_changes_the_text_of_a_valid_srt_file() {
     assert_success(&rustcue(&[&reference, &input, &output_path], &["--no-split", "-g"]));
 
     assert_eq!(fs::read_to_string(&output_path).unwrap(), content);
+}
+
+#[test]
+fn retimes_text_subtitles_without_rewriting_the_rest_of_the_file() {
+    let scratch = Scratch::new("exact-text");
+    let reference = scratch.file("reference.srt", TWO_CUE_REFERENCE);
+    let cases = [
+        (
+            "srt",
+            "\u{feff}001\r\n 00:00:02,000-->00:00:03,000 X1:10 X2:20\r\n  <i>Café</i>  \r\n\r\n002\r\n00:00:04,000 --> 00:00:05,000\r\n B",
+            "\u{feff}001\r\n 00:00:01,000-->00:00:02,000 X1:10 X2:20\r\n  <i>Café</i>  \r\n\r\n002\r\n00:00:03,000 --> 00:00:04,000\r\n B",
+        ),
+        (
+            "ass",
+            "[Script Info]\r\nTitle: Test\r\n\r\n[Events]\r\n  Format: Style, End, Start, Text\r\nDialogue: Default, 0:00:03.00, 0:00:02.00,{\\i1}Café,  A\r\nDialogue: Default,0:00:05.00,0:00:04.00,B",
+            "[Script Info]\r\nTitle: Test\r\n\r\n[Events]\r\n  Format: Style, End, Start, Text\r\nDialogue: Default, 0:00:02.00, 0:00:01.00,{\\i1}Café,  A\r\nDialogue: Default,0:00:04.00,0:00:03.00,B",
+        ),
+        (
+            "sub",
+            "{1}{1}30.000\r\n{60}{90}{Y:i}{C:$0000ff}Café|{y:b}A  \r\n{120}{150}B",
+            "{1}{1}30.000\r\n{30}{60}{Y:i}{C:$0000ff}Café|{y:b}A  \r\n{90}{120}B",
+        ),
+    ];
+    for (extension, input, expected) in cases {
+        let input = scratch.file(&format!("input.{extension}"), input);
+        let output = scratch.path(&format!("output.{extension}"));
+        assert_success(&rustcue(&[&reference, &input, &output], &["-l", "-g"]));
+        assert_eq!(fs::read(&output).unwrap(), expected.as_bytes(), "{extension}");
+    }
+}
+
+#[test]
+fn retimes_idx_without_changing_file_positions_or_crossing_language_tracks() {
+    let scratch = Scratch::new("idx");
+    let reference = scratch.file("reference.idx", "timestamp: 00:00:01:000\ntimestamp: 00:00:02:000\n");
+    let input = scratch.file(
+        "input.idx",
+        "id: en, index: 0\r\n timestamp: 00:00:03:000, filepos: 000000010\r\ntimestamp: 00:00:04:000, filepos: 000000020\r\nid: fr, index: 1\r\ntimestamp: 00:00:03:000, filepos: 000000030\r\ntimestamp: 00:00:04:000, filepos: 000000040",
+    );
+    let output = scratch.path("output.idx");
+    assert_success(&rustcue(&[&reference, &input, &output], &["-l", "-g"]));
+    assert_eq!(
+        fs::read_to_string(output).unwrap(),
+        "id: en, index: 0\r\n timestamp: 00:00:01:000, filepos: 000000010\r\ntimestamp: 00:00:02:000, filepos: 000000020\r\nid: fr, index: 1\r\ntimestamp: 00:00:01:000, filepos: 000000030\r\ntimestamp: 00:00:02:000, filepos: 000000040",
+    );
+}
+
+#[test]
+fn preserves_noncanonical_shift_jis_bytes() {
+    let scratch = Scratch::new("encoded-bytes");
+    let reference = scratch.file("reference.srt", TWO_CUE_REFERENCE);
+    let input = scratch.path("input.srt");
+    let output = scratch.path("output.srt");
+    // Shift-JIS decodes 87 90 and 81 E0 to the same character.
+    let expected = TWO_CUE_REFERENCE.replace("\nA\n", "\n@\n");
+    let to_shift_jis = |text: &str| {
+        let (prefix, suffix) = text.split_once('@').unwrap();
+        [prefix.as_bytes(), &[0x87, 0x90], suffix.as_bytes()].concat()
+    };
+    let late = expected
+        .replace("00:00:01,000", "00:00:06,000")
+        .replace("00:00:02,000", "00:00:07,000")
+        .replace("00:00:03,000", "00:00:08,000")
+        .replace("00:00:04,000", "00:00:09,000");
+    fs::write(&input, to_shift_jis(&late)).unwrap();
+    assert_success(&rustcue(
+        &[&reference, &input, &output],
+        &["-l", "-g", "--encoding-inc", "shift_jis"],
+    ));
+    assert_eq!(fs::read(output).unwrap(), to_shift_jis(&expected));
+}
+
+#[test]
+fn empty_and_invalid_inputs_do_not_create_output() {
+    let scratch = Scratch::new("invalid-inputs");
+    let valid = scratch.file("valid.srt", TWO_CUE_REFERENCE);
+    let empty = scratch.file("empty.srt", "");
+    let overflowing = scratch.file("overflow.srt", "1\n9223372036854775807:00:00,000 --> 00:00:02,000\nA");
+    let output = scratch.path("output.srt");
+    for paths in [
+        [empty.as_path(), valid.as_path(), output.as_path()],
+        [valid.as_path(), empty.as_path(), output.as_path()],
+        [valid.as_path(), overflowing.as_path(), output.as_path()],
+    ] {
+        let result = rustcue(&paths, &["-g"]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(!output.exists());
+    }
+}
+
+#[test]
+fn rejects_non_finite_options_and_unusable_microdvd_rates() {
+    let scratch = Scratch::new("invalid-floats");
+    let input = scratch.file("input.srt", TWO_CUE_REFERENCE);
+    let output = scratch.path("output.srt");
+    for option in [
+        "--split-penalty=NaN",
+        "--speed-optimization=inf",
+        "--speed-optimization=NaN",
+        "--speed-optimization=1e300",
+        "--sub-fps-ref=0",
+        "--sub-fps-inc=NaN",
+        "--sub-fps-inc=1e-300",
+    ] {
+        let result = rustcue(&[&input, &input, &output], &[option]);
+        assert_eq!(result.status.code(), Some(1), "{option}: {result:?}");
+        assert!(!output.exists());
+    }
 }
 
 #[test]
@@ -373,7 +481,7 @@ fn expect_argument_error(name: &str, flag: &str, expected: &str) {
 
     let output = rustcue(&[&reference, &reference, &scratch.path("output.srt")], &[flag]);
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         output.status.code(),
         Some(1),
@@ -444,7 +552,7 @@ fn says_which_ffmpeg_tool_is_missing() {
             .output()
             .unwrap();
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stdout}");
         assert!(stdout.contains(expected), "{stdout}");
         assert!(stdout.contains("RUSTCUE_FFMPEG_PATH"), "{stdout}");
@@ -683,6 +791,76 @@ fn wav_with_speech(speech: &[(u32, u32)], seconds: u32) -> Vec<u8> {
     wav.extend((data.len() as u32).to_le_bytes());
     wav.extend(data);
     wav
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn selected_audio_keeps_its_position_on_the_video_timeline() {
+    let scratch = Scratch::new("delayed-audio");
+    let voice = scratch.path("voice.wav");
+    let silent = scratch.path("silent.wav");
+    let media = scratch.path("two tracks.mkv");
+    let starts = [4, 9, 17, 24];
+    let speech: Vec<_> = starts.into_iter().map(|start| (start, start + 2)).collect();
+    fs::write(&voice, wav_with_speech(&speech, 30)).unwrap();
+    fs::write(&silent, wav_with_speech(&[], 35)).unwrap();
+    let ffmpeg = std::env::var_os("RUSTCUE_FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into());
+    let generated = Command::new(ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=64x64:r=2",
+            "-i",
+        ])
+        .arg(silent)
+        .args(["-itsoffset", "4", "-i"])
+        .arg(voice)
+        .args([
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "pcm_s16le",
+            "-t",
+            "35",
+        ])
+        .arg(&media)
+        .output()
+        .unwrap();
+    assert_success(&generated);
+
+    let late: Vec<_> = starts.into_iter().map(|time| (time + 7, "Spoken line")).collect();
+    let subtitle = scratch.file("input.srt", &srt(&late));
+    let output = scratch.path("fixed.srt");
+    let run = |flags: &[&str]| rustcue(&[&media, &subtitle, &output], flags);
+    let silent = run(&["-l", "-g"]);
+    assert_eq!(silent.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&silent.stderr).contains("no speech detected"));
+    assert!(!output.exists());
+
+    let invalid = run(&["--index", "0"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("available audio indices: [1, 2]"));
+    assert!(!output.exists());
+
+    assert_success(&run(&["-l", "-g", "--index", "2"]));
+    let truth: Vec<_> = starts
+        .into_iter()
+        .map(|time| {
+            let ms = i64::from(time + 4) * 1000;
+            (ms, ms + 2000)
+        })
+        .collect();
+    assert!(worst_cue_error(&output, &truth) < 150);
 }
 
 #[test]

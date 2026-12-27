@@ -13,9 +13,9 @@ use tempfile::NamedTempFile;
 
 use crate::{is_subtitle_path, lowercase_extension, read_file_to_bytes};
 
-const VIDEO_EXTENSIONS: [&str; 17] = [
+const VIDEO_EXTENSIONS: [&str; 18] = [
     "3gp", "avi", "divx", "flv", "m2ts", "m4v", "mkv", "mov", "mp4", "mpeg", "mpg", "mts", "ogm", "ogv", "ts", "webm",
-    "wmv",
+    "vob", "wmv",
 ];
 
 /// ISO 639-1 codes.
@@ -64,6 +64,8 @@ pub enum Outcome {
 /// The files directly inside `folder`, sorted by name.
 pub fn list_files(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let read_error = || format!("failed to read folder '{}'", folder.display());
+    // The verbatim Windows path also works in the rename used by tempfile.
+    let folder = folder.canonicalize().with_context(read_error)?;
     let mut files = Vec::new();
     for entry in fs::read_dir(folder).with_context(read_error)? {
         let entry = entry.with_context(read_error)?;
@@ -227,7 +229,7 @@ pub fn sync_all<Reference>(
 /// Whether moving the cues from `before` to `after` would change no start or end time by more than
 /// `ALIGNMENT_NOISE_MS`.
 pub fn is_already_in_sync(before: &[TimeSpan], after: &[TimeSpan]) -> bool {
-    let is_close = |a: TimePoint, b: TimePoint| (a.msecs() - b.msecs()).abs() <= ALIGNMENT_NOISE_MS;
+    let is_close = |a: TimePoint, b: TimePoint| a.msecs().abs_diff(b.msecs()) <= ALIGNMENT_NOISE_MS as u64;
     before.len() == after.len()
         && before
             .iter()
@@ -259,11 +261,17 @@ fn replace_keeping_backup(path: &Path, original: &[u8], data: &[u8]) -> anyhow::
 fn replace_file(path: &Path, original: &[u8], data: &[u8]) -> anyhow::Result<PathBuf> {
     let metadata = fs::symlink_metadata(path)?;
     anyhow::ensure!(metadata.is_file(), "subtitle is no longer a regular file");
-    // Windows would let a read-only file be renamed, although it cannot be overwritten.
-    anyhow::ensure!(
-        cfg!(not(windows)) || !metadata.permissions().readonly(),
-        "subtitle is read-only"
-    );
+    anyhow::ensure!(!metadata.permissions().readonly(), "subtitle is read-only");
+    #[cfg(windows)]
+    let _read_guard = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_READ_AND_DELETE: u32 = 0x1 | 0x4;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ_AND_DELETE)
+            .open(path)
+            .context("cannot lock subtitle against writes")?
+    };
 
     let replacement = stage_file(parent_folder(path), data)?;
     replacement.as_file().set_permissions(metadata.permissions())?;
@@ -291,16 +299,15 @@ fn move_to_backup(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
         fs::remove_file(&backup)?;
         return Err(error.into());
     }
-    #[cfg(unix)]
-    fs::File::open(parent_folder(path))?.sync_all()?;
-
-    // Only now can no other program put a different version under this name.
-    let verified = read_file_to_bytes(&backup)
-        .map_err(anyhow::Error::from)
-        .and_then(|moved| {
-            anyhow::ensure!(moved == original, "subtitle changed before replacement");
-            Ok(())
-        });
+    let verified = (|| -> anyhow::Result<()> {
+        #[cfg(unix)]
+        fs::File::open(parent_folder(path))?.sync_all()?;
+        anyhow::ensure!(
+            read_file_to_bytes(&backup)? == original,
+            "subtitle changed before replacement"
+        );
+        Ok(())
+    })();
     match verified {
         Ok(()) => Ok(backup),
         Err(error) => Err(put_back(&backup, path, error)),
@@ -343,9 +350,28 @@ fn stage_file(parent: &Path, data: &[u8]) -> io::Result<NamedTempFile> {
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = OsString::from(path);
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        let mut name = OsString::from(path);
+        name.push(suffix);
+        return name.into();
+    };
+    // Leave room for the suffix on filesystems with a 255-unit filename limit.
+    let mut length = suffix.len();
+    let mut end = file_name.len();
+    for (index, character) in file_name.char_indices() {
+        length += if cfg!(windows) {
+            character.len_utf16()
+        } else {
+            character.len_utf8()
+        };
+        if length > 255 {
+            end = index;
+            break;
+        }
+    }
+    let mut name = OsString::from(&file_name[..end]);
     name.push(suffix);
-    PathBuf::from(name)
+    path.with_file_name(name)
 }
 
 /// Creates an empty file named "movie.srt.bak", or "movie.srt.bak2" and so on if there are backups
@@ -373,7 +399,9 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    fn plan_names(names: &[&str]) -> (Vec<(String, Vec<String>)>, Vec<(String, String)>) {
+    type PlannedNames = (Vec<(String, Vec<String>)>, Vec<(String, String)>);
+
+    fn plan_names(names: &[&str]) -> PlannedNames {
         let files: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
         let Plan { pairs, skipped } = plan(&files);
         let pairs = pairs
@@ -519,6 +547,24 @@ mod tests {
         assert_eq!(scratch.read("a.srt"), "second");
         assert_eq!(scratch.read("a.srt.bak"), "original");
         assert_eq!(scratch.read("a.srt.bak2"), "first");
+    }
+
+    #[test]
+    fn replaces_subtitle_with_a_long_path_and_maximum_filename() {
+        let scratch = Scratch::new();
+        let folder = scratch.path(&"a".repeat(90)).join("b".repeat(90)).join("c".repeat(90));
+        fs::create_dir_all(&folder).unwrap();
+        let stem = "d".repeat(251);
+        let subtitle = folder.join(format!("{stem}.srt"));
+        fs::write(folder.join(format!("{stem}.mkv")), "media").unwrap();
+        fs::write(&subtitle, "original").unwrap();
+        let plan = plan(&list_files(&folder).unwrap());
+        let outcomes = sync_all(&plan, |_| Ok(()), |_, _, _, _| Ok(b"corrected".to_vec()));
+        let [(_, Outcome::Synced { backup })] = outcomes.as_slice() else {
+            panic!("unexpected folder outcomes: {outcomes:?}");
+        };
+        assert_eq!(fs::read(backup).unwrap(), b"original");
+        assert_eq!(fs::read(subtitle).unwrap(), b"corrected");
     }
 
     #[test]

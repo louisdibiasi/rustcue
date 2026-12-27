@@ -39,6 +39,12 @@ const MAX_SOUND_DESCRIPTIONS_IN_A_ROW: usize = 3;
 ///
 /// `styles` holds the ASS style name of each line and is empty for other formats.
 pub fn lines_to_match(format: SubtitleFormat, texts: &[Option<String>], styles: &[String]) -> Vec<bool> {
+    let texts: Vec<_> = texts.iter().map(Option::as_deref).collect();
+    let styles: Vec<_> = styles.iter().map(String::as_str).collect();
+    match_cues(format, &texts, &styles)
+}
+
+pub(crate) fn match_cues(format: SubtitleFormat, texts: &[Option<&str>], styles: &[&str]) -> Vec<bool> {
     let kinds: Vec<LineKind> = texts
         .iter()
         .enumerate()
@@ -46,7 +52,7 @@ pub fn lines_to_match(format: SubtitleFormat, texts: &[Option<String>], styles: 
             if styles.get(i).is_some_and(|style| is_sign_or_song_style(style)) {
                 LineKind::SignOrSong
             } else {
-                text.as_deref().map_or(LineKind::Speech, |text| line_kind(format, text))
+                text.map_or(LineKind::Speech, |text| line_kind(format, text))
             }
         })
         .collect();
@@ -213,20 +219,26 @@ fn has_positioning_tag(text: &str) -> bool {
 fn plain_text(format: SubtitleFormat, text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
     let mut rest = text;
+    let mut can_close_brace = true;
+    let mut can_close_tag = true;
 
     while let Some(c) = rest.chars().next() {
         let closing = match c {
-            '{' => Some('}'),
-            '<' if rest[1..].starts_with(|next: char| next.is_ascii_alphabetic() || next == '/') => Some('>'),
+            '{' if can_close_brace => Some(('}', &mut can_close_brace)),
+            '<' if can_close_tag && rest[1..].starts_with(|next: char| next.is_ascii_alphabetic() || next == '/') => {
+                Some(('>', &mut can_close_tag))
+            }
             _ => None,
         };
-        match closing.and_then(|closing| rest.find(closing)) {
-            Some(end) => rest = &rest[end + 1..],
-            None => {
-                plain.push(c);
-                rest = &rest[c.len_utf8()..];
+        if let Some((delimiter, can_close)) = closing {
+            if let Some(end) = rest.find(delimiter) {
+                rest = &rest[end + 1..];
+                continue;
             }
+            *can_close = false;
         }
+        plain.push(c);
+        rest = &rest[c.len_utf8()..];
     }
 
     let plain = plain.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ");

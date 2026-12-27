@@ -1,16 +1,13 @@
-#[cfg(feature = "ffmpeg-binary")]
 mod ffmpeg_binary;
 
-#[cfg(feature = "ffmpeg-binary")]
 pub use ffmpeg_binary::VideoDecoderFFmpegBinary as VideoDecoder;
-#[cfg(feature = "ffmpeg-binary")]
 pub use ffmpeg_binary::check_tools;
 
 pub trait AudioReceiver {
     type Output;
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Samples are in 8000kHz mono/single-channel format.
+    /// Samples are in 8 kHz mono format.
     fn push_samples(&mut self, samples: &[i16]) -> Result<(), Self::Error>;
 
     fn finish(self) -> Result<Self::Output, Self::Error>;
@@ -49,7 +46,7 @@ impl<R: AudioReceiver> AudioReceiver for ChunkedAudioReceiver<R> {
 
             samples = &samples[sample_count..];
 
-            self.filled = self.filled + sample_count;
+            self.filled += sample_count;
 
             if self.filled == self.buffer.len() {
                 self.next.push_samples(self.buffer.as_slice())?;
@@ -81,6 +78,3 @@ pub trait ProgressHandler {
     /// Will be called after the last `inc()`, when `inc()` was called `steps` times.
     fn finish(&mut self) {}
 }
-
-/*struct NoProgressHandler {}
-impl ProgressHandler for NoProgressHandler {}*/

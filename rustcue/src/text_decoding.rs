@@ -1,6 +1,9 @@
 //! Turns the bytes of a text subtitle file into a string.
 
-use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1251, X_MAC_CYRILLIC};
+use std::ops::Range;
+
+use anyhow::{Result, ensure};
+use encoding_rs::{DecoderResult, Encoding, ISO_2022_JP, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1251, X_MAC_CYRILLIC};
 use subparse::errors::{Error as SubparseError, ErrorKind};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -8,6 +11,88 @@ pub struct Decoded {
     pub text: String,
     /// The name of the encoding if it is only a guess that could have changed the text.
     pub guessed_encoding: Option<&'static str>,
+    encoding: &'static Encoding,
+    bom: &'static [u8],
+    legacy: Option<Vec<u8>>,
+}
+
+impl Decoded {
+    fn encode(&self, text: &str) -> Result<Vec<u8>> {
+        let mut bytes = self.bom.to_vec();
+        if self.encoding == UTF_16LE {
+            bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        } else if self.encoding == UTF_16BE {
+            bytes.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+        } else {
+            let (encoded, _, errors) = self.encoding.encode(text);
+            anyhow::ensure!(!errors, "cannot write subtitles in {}", self.encoding.name());
+            bytes.extend_from_slice(&encoded);
+        }
+        Ok(bytes)
+    }
+
+    pub fn use_repaired_text(&mut self, repaired: String) -> Result<()> {
+        if let Some(original) = self.legacy.take() {
+            ensure!(
+                self.encode(&self.text)? == original,
+                "cannot repair the SRT separators without changing bytes in {}",
+                self.encoding.name()
+            );
+        }
+        self.text = repaired;
+        Ok(())
+    }
+
+    pub fn replace_times(&self, edits: &[(Range<usize>, String)]) -> Result<Vec<u8>> {
+        if let Some(raw) = &self.legacy {
+            return self.replace_legacy_times(raw, edits);
+        }
+        let mut output = String::with_capacity(self.text.len());
+        let mut end = 0;
+        for (range, replacement) in edits {
+            output.push_str(&self.text[end..range.start]);
+            output.push_str(replacement);
+            end = range.end;
+        }
+        output.push_str(&self.text[end..]);
+        self.encode(&output)
+    }
+
+    // Some encodings have several byte sequences for the same character, and ISO-2022-JP
+    // can switch state without emitting text. Map the ASCII timing tokens back to the original
+    // bytes so that everything outside those tokens is copied without re-encoding.
+    fn replace_legacy_times(&self, raw: &[u8], edits: &[(Range<usize>, String)]) -> Result<Vec<u8>> {
+        let mut decoder = self.encoding.new_decoder_without_bom_handling();
+        let mut decoded = [0; 16];
+        let (mut utf8_pos, mut raw_pos, mut copied_to) = (0, 0, 0);
+        let mut output = Vec::with_capacity(raw.len());
+        for (range, replacement) in edits {
+            while utf8_pos <= range.start {
+                ensure!(raw_pos < raw.len(), "could not locate the original subtitle timing");
+                let (status, read, written) =
+                    decoder.decode_to_utf8_without_replacement(&raw[raw_pos..raw_pos + 1], &mut decoded, false);
+                ensure!(
+                    status == DecoderResult::InputEmpty && read == 1,
+                    "could not map subtitle bytes in {}",
+                    self.encoding.name()
+                );
+                raw_pos += read;
+                utf8_pos += written;
+            }
+            let token = self.text[range.clone()].as_bytes();
+            let start = raw_pos - 1;
+            let end = start + token.len();
+            ensure!(
+                utf8_pos == range.start + 1 && raw.get(start..end) == Some(token),
+                "cannot rewrite a non-ASCII byte sequence inside a subtitle timing"
+            );
+            output.extend_from_slice(&raw[copied_to..start]);
+            output.extend_from_slice(replacement.as_bytes());
+            copied_to = end;
+        }
+        output.extend_from_slice(&raw[copied_to..]);
+        Ok(output)
+    }
 }
 
 /// Decodes a subtitle file. Without an explicit `encoding`, the charset is detected the same way
@@ -18,15 +103,23 @@ pub struct Decoded {
 /// * short Windows-1251 texts are mistaken for Mac Cyrillic
 pub fn decode(data: &[u8], encoding: Option<&'static Encoding>) -> Result<Decoded, SubparseError> {
     let certain_encoding = encoding
-        .or_else(|| is_certainly_utf8(data).then_some(UTF_8))
         .or_else(|| Encoding::for_bom(data).map(|(encoding, _)| encoding))
-        .or_else(|| utf16_without_mark(data));
+        .or_else(|| utf16_without_mark(data))
+        .or_else(|| {
+            // The legacy detector panics on unrecognized escapes in otherwise ASCII input.
+            // The strict decoder can distinguish valid ISO-2022-JP from stray escape bytes.
+            if data.contains(&0x1b) && data.iter().all(|byte| byte.is_ascii() || *byte == 0xa0) {
+                Some(ISO_2022_JP)
+            } else {
+                is_certainly_utf8(data).then_some(UTF_8)
+            }
+        });
     let encoding = match certain_encoding {
         Some(encoding) => encoding,
         None => guess_encoding(data)?,
     };
 
-    let (decoded, _, had_errors) = encoding.decode(data);
+    let (decoded, encoding, had_errors) = encoding.decode(data);
     if had_errors {
         return Err(SubparseError::from(ErrorKind::DecodingError));
     }
@@ -35,6 +128,14 @@ pub fn decode(data: &[u8], encoding: Option<&'static Encoding>) -> Result<Decode
     Ok(Decoded {
         text: decoded.into_owned(),
         guessed_encoding: is_guess.then(|| encoding.name()),
+        encoding,
+        legacy: (![UTF_8, UTF_16LE, UTF_16BE].contains(&encoding)).then(|| data.to_vec()),
+        bom: match Encoding::for_bom(data).map(|(_, size)| size) {
+            Some(3) => b"\xef\xbb\xbf",
+            Some(2) if encoding == UTF_16LE => b"\xff\xfe",
+            Some(2) => b"\xfe\xff",
+            _ => b"",
+        },
     })
 }
 
@@ -68,10 +169,8 @@ fn utf16_without_mark(data: &[u8]) -> Option<&'static Encoding> {
     }
 }
 
-/// Pure ASCII is left to the detector (ISO-2022 uses only ASCII bytes), and so is anything with
-/// NUL bytes (UTF-16).
 fn is_certainly_utf8(data: &[u8]) -> bool {
-    !data.is_ascii() && !data.contains(&0) && std::str::from_utf8(data).is_ok()
+    !data.contains(&0) && std::str::from_utf8(data).is_ok()
 }
 
 #[cfg(test)]
