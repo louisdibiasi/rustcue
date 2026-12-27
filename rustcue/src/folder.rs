@@ -8,6 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow};
+use subparse::timetypes::{TimePoint, TimeSpan};
 use tempfile::NamedTempFile;
 
 use crate::{is_subtitle_path, lowercase_extension, read_file_to_bytes};
@@ -26,6 +27,10 @@ albanian arabic basque bengali bosnian bulgarian catalan chinese croatian czech 
 
 /// Other words that subtitle files carry next to or instead of the language.
 const SUBTITLE_KINDS: &str = "cc commentary default forced foreign full hi sdh signs songs";
+
+/// Changes up to this size are not worth a new file. Aligning an aligned file again moves its cues by
+/// up to about 160 ms, without making them more accurate.
+const ALIGNMENT_NOISE_MS: i64 = 200;
 
 /// A video and the subtitle files that belong to it.
 #[derive(Debug, PartialEq, Eq)]
@@ -220,15 +225,28 @@ pub fn sync_all<Reference>(
     outcomes
 }
 
+/// Whether moving the cues from `before` to `after` would change no start or end time by more than
+/// `ALIGNMENT_NOISE_MS`.
+pub fn is_already_in_sync(before: &[TimeSpan], after: &[TimeSpan]) -> bool {
+    let is_close = |a: TimePoint, b: TimePoint| (a.msecs() - b.msecs()).abs() <= ALIGNMENT_NOISE_MS;
+    before.len() == after.len()
+        && before
+            .iter()
+            .zip(after)
+            .all(|(old, new)| is_close(old.start, new.start) && is_close(old.end, new.end))
+}
+
 fn without_panic<T>(work: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err(anyhow!("internal error, this is a bug in rustcue")))
 }
 
-/// Replaces the content of a file after copying it to a new backup file. Returns the path of the
+/// Replaces the content of a file and keeps the file itself as the backup. Returns the path of the
 /// backup, or `None` if the file already has this content.
 ///
-/// All data is on disk under a temporary name before it gets its final name, so whenever this is
-/// interrupted the complete previous content exists in `path` or in the backup.
+/// Another program may save the file at any moment. The original is therefore renamed to the backup
+/// name instead of being overwritten, and the new content only takes a name that is free, so no
+/// step can erase a version that rustcue has not read. Whenever this is interrupted, the complete
+/// previous content exists in `path` or in the backup.
 fn replace_keeping_backup(path: &Path, original: &[u8], data: &[u8]) -> anyhow::Result<Option<PathBuf>> {
     if original == data {
         return Ok(None);
@@ -240,33 +258,83 @@ fn replace_keeping_backup(path: &Path, original: &[u8], data: &[u8]) -> anyhow::
 }
 
 fn replace_file(path: &Path, original: &[u8], data: &[u8]) -> anyhow::Result<PathBuf> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
     let metadata = fs::symlink_metadata(path)?;
     anyhow::ensure!(metadata.is_file(), "subtitle is no longer a regular file");
+    // Windows would let a read-only file be renamed, although it cannot be overwritten.
+    anyhow::ensure!(
+        cfg!(not(windows)) || !metadata.permissions().readonly(),
+        "subtitle is read-only"
+    );
 
-    let replacement = stage_file(parent, data)?;
+    let replacement = stage_file(parent_folder(path), data)?;
     replacement.as_file().set_permissions(metadata.permissions())?;
     replacement.as_file().sync_all()?;
-    let backup_file = stage_file(parent, original)?;
-    backup_file.as_file().sync_all()?;
 
+    let backup = move_to_backup(path, original)?;
+    install(replacement, path, &backup)?;
+    Ok(backup)
+}
+
+fn parent_folder(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// Renames the file to a new backup name. If its content is not `original` it stays where it is.
+fn move_to_backup(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(
         read_file_to_bytes(path)? == original,
         "subtitle changed during synchronization"
     );
-    let backup = persist_backup(path, backup_file)?;
+    let backup = reserve_backup_name(path)?;
+    if let Err(error) = fs::rename(path, &backup) {
+        fs::remove_file(&backup)?;
+        return Err(error.into());
+    }
     #[cfg(unix)]
-    fs::File::open(parent)?.sync_all()?;
-    anyhow::ensure!(
-        read_file_to_bytes(path)? == original,
-        "subtitle changed before replacement"
-    );
-    // Keep the backup if the final rename fails. The original has not been renamed or truncated.
-    replacement.persist(path).map_err(|error| error.error)?;
-    Ok(backup)
+    fs::File::open(parent_folder(path))?.sync_all()?;
+
+    // Only now can no other program put a different version under this name.
+    let verified = read_file_to_bytes(&backup)
+        .map_err(anyhow::Error::from)
+        .and_then(|moved| {
+            anyhow::ensure!(moved == original, "subtitle changed before replacement");
+            Ok(())
+        });
+    match verified {
+        Ok(()) => Ok(backup),
+        Err(error) => Err(put_back(&backup, path, error)),
+    }
+}
+
+/// Gives the new content its final name, unless another program has saved a file there.
+fn install(replacement: NamedTempFile, path: &Path, backup: &Path) -> anyhow::Result<()> {
+    replacement
+        .persist_noclobber(path)
+        .map(drop)
+        .map_err(|error| put_back(backup, path, error.error.into()))
+}
+
+/// Undoes the rename to the backup name after `error`. A file saved to `path` in the meantime stays,
+/// and then so does the backup.
+fn put_back(backup: &Path, path: &Path, error: anyhow::Error) -> anyhow::Error {
+    let restored = tempfile::TempPath::try_from_path(backup).and_then(|mut file| {
+        // By default the file would be deleted if it cannot be renamed.
+        file.disable_cleanup(true);
+        file.persist_noclobber(path).map_err(|error| error.error)
+    });
+    match restored {
+        Ok(()) => error,
+        Err(_) if path.symlink_metadata().is_ok() => error.context(format!(
+            "another program saved the subtitle at the same time; its version was kept and the one before it is in '{}'",
+            backup.display()
+        )),
+        Err(restore_error) => error.context(format!(
+            "the subtitle is now in '{}' and could not be renamed back ({restore_error})",
+            backup.display()
+        )),
+    }
 }
 
 fn stage_file(parent: &Path, data: &[u8]) -> io::Result<NamedTempFile> {
@@ -281,8 +349,9 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// "movie.srt.bak", or "movie.srt.bak2" and so on if there are backups already.
-fn persist_backup(path: &Path, mut file: NamedTempFile) -> io::Result<PathBuf> {
+/// Creates an empty file named "movie.srt.bak", or "movie.srt.bak2" and so on if there are backups
+/// already, so that no other program takes the name.
+fn reserve_backup_name(path: &Path) -> io::Result<PathBuf> {
     for number in 1_u64.. {
         let suffix = if number == 1 {
             ".bak".to_string()
@@ -290,14 +359,11 @@ fn persist_backup(path: &Path, mut file: NamedTempFile) -> io::Result<PathBuf> {
             format!(".bak{number}")
         };
         let candidate = with_suffix(path, &suffix);
-        match file.persist_noclobber(&candidate) {
+        match fs::File::create_new(&candidate) {
             Ok(_) => return Ok(candidate),
-            Err(error)
-                if error.error.kind() == io::ErrorKind::AlreadyExists || candidate.symlink_metadata().is_ok() =>
-            {
-                file = error.file;
-            }
-            Err(error) => return Err(error.error),
+            // Windows reports a folder with this name as "access denied".
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists || candidate.symlink_metadata().is_ok() => {}
+            Err(error) => return Err(error),
         }
     }
     unreachable!("ran out of backup file names")
@@ -306,6 +372,7 @@ fn persist_backup(path: &Path, mut file: NamedTempFile) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     fn plan_names(names: &[&str]) -> (Vec<(String, Vec<String>)>, Vec<(String, String)>) {
         let files: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
@@ -397,6 +464,17 @@ mod tests {
         assert!(skipped.is_empty());
     }
 
+    #[test]
+    fn only_changes_beyond_the_accuracy_of_alignment_are_worth_a_new_file() {
+        let span = |start, end| TimeSpan::new(TimePoint::from_msecs(start), TimePoint::from_msecs(end));
+        let before = [span(1000, 2000), span(5000, 6000)];
+
+        assert!(is_already_in_sync(&before, &before));
+        assert!(is_already_in_sync(&before, &[span(1200, 2200), span(4800, 5800)]));
+        assert!(!is_already_in_sync(&before, &[span(1000, 2000), span(5201, 6201)]));
+        assert!(!is_already_in_sync(&before, &[span(1000, 2000), span(5000, 5799)]));
+    }
+
     /// A scratch directory that is removed when the test ends.
     struct Scratch(tempfile::TempDir);
 
@@ -457,9 +535,97 @@ mod tests {
         assert_eq!(scratch.read("a.srt"), "edited");
     }
 
+    /// Another program saves the file, by renaming a new version over it, once the backup shows up.
+    #[test]
+    fn never_loses_an_edit_that_is_saved_during_replacement() {
+        const ROUNDS: usize = 50;
+        for round in 0..ROUNDS {
+            let scratch = Scratch::new();
+            let path = scratch.path("a.srt");
+            fs::write(&path, "original").unwrap();
+            let edit = scratch.path("edit.tmp");
+            fs::write(&edit, "edited").unwrap();
+
+            let editor = std::thread::spawn({
+                let (path, backup) = (path.clone(), scratch.path("a.srt.bak"));
+                let deadline = Instant::now() + Duration::from_secs(10);
+                move || {
+                    while !backup.exists() && Instant::now() < deadline {
+                        std::hint::spin_loop();
+                    }
+                    // Windows refuses the rename while the file is open elsewhere.
+                    while fs::rename(&edit, &path).is_err() && Instant::now() < deadline {
+                        std::hint::spin_loop();
+                    }
+                }
+            });
+            let result = replace_keeping_backup(&path, b"original", b"synced");
+            editor.join().unwrap();
+
+            let contents: Vec<String> = scratch.names().iter().map(|name| scratch.read(name)).collect();
+            assert!(
+                contents.iter().any(|content| content == "edited"),
+                "round {round}: the edit is gone, result {result:?}, files {:?}",
+                scratch.names()
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_a_version_saved_while_the_original_is_the_backup() {
+        let scratch = Scratch::new();
+        let path = scratch.path("a.srt");
+        fs::write(&path, "original").unwrap();
+        let replacement = stage_file(scratch.0.path(), b"synced").unwrap();
+
+        let backup = move_to_backup(&path, b"original").unwrap();
+        fs::write(&path, "edited").unwrap();
+        let error = install(replacement, &path, &backup).unwrap_err();
+
+        assert!(format!("{error:#}").contains("another program saved"), "{error:#}");
+        assert_eq!(scratch.names(), ["a.srt", "a.srt.bak"]);
+        assert_eq!(scratch.read("a.srt"), "edited");
+        assert_eq!(scratch.read("a.srt.bak"), "original");
+    }
+
+    #[test]
+    fn puts_the_original_back_when_the_new_file_cannot_be_installed() {
+        let scratch = Scratch::new();
+        let path = scratch.path("a.srt");
+        fs::write(&path, "original").unwrap();
+        let backup = move_to_backup(&path, b"original").unwrap();
+
+        let error = put_back(&backup, &path, anyhow!("disk failure"));
+
+        assert_eq!(format!("{error:#}"), "disk failure");
+        assert_eq!(scratch.names(), ["a.srt"]);
+        assert_eq!(scratch.read("a.srt"), "original");
+    }
+
     #[cfg(windows)]
     #[test]
-    fn leaves_the_original_and_its_backup_when_replacement_is_denied() {
+    fn refuses_to_replace_a_read_only_subtitle() {
+        let scratch = Scratch::new();
+        let path = scratch.path("a.srt");
+        fs::write(&path, "original").unwrap();
+        let set_read_only = |read_only| {
+            let mut permissions = fs::metadata(&path).unwrap().permissions();
+            permissions.set_readonly(read_only);
+            fs::set_permissions(&path, permissions).unwrap();
+        };
+        set_read_only(true);
+
+        let result = replace_keeping_backup(&path, b"original", b"new");
+        set_read_only(false);
+
+        assert!(result.is_err());
+        assert_eq!(scratch.names(), ["a.srt"]);
+        assert_eq!(scratch.read("a.srt"), "original");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn leaves_only_the_original_when_replacement_is_denied() {
         use std::os::windows::fs::OpenOptionsExt;
 
         let scratch = Scratch::new();
@@ -469,9 +635,8 @@ mod tests {
         let _reader = fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
 
         assert!(replace_keeping_backup(&path, b"original", b"new").is_err());
-        assert_eq!(scratch.names(), ["a.srt", "a.srt.bak"]);
+        assert_eq!(scratch.names(), ["a.srt"]);
         assert_eq!(scratch.read("a.srt"), "original");
-        assert_eq!(scratch.read("a.srt.bak"), "original");
     }
 
     #[test]

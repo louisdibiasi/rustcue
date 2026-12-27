@@ -158,7 +158,7 @@ fn command() -> Command {
             .value_name("folder")
             .value_parser(value_parser!(PathBuf))
             .conflicts_with_all(["reference-file", "incorrect-sub-file", "output-file-path"])
-            .help("Fixes all subtitles in a folder (not in its subfolders). A subtitle is compared with the video of the same name; a language may follow the name, as in movie.en.srt. The previous version of every changed file is kept as movie.en.srt.bak"))
+            .help("Fixes all subtitles in a folder (not in its subfolders). A subtitle is compared with the video of the same name; a language may follow the name, as in movie.en.srt. The previous version of every changed file is kept as movie.en.srt.bak. A file whose lines are all within 200 ms of the right time is left alone"))
         .arg(Arg::new("split-penalty")
             .short('p')
             .long("split-penalty")
@@ -373,7 +373,12 @@ fn sync_folder(folder: &Path, args: &Arguments) -> anyhow::Result<()> {
                 "'{}' has no subtitle lines",
                 subtitle.display()
             );
-            synchronize(video, reference, subtitle, inc_file, args)
+            let synchronized = synchronize(video, reference, subtitle, inc_file, args)?;
+            Ok(if synchronized.was_in_sync {
+                original.to_vec()
+            } else {
+                synchronized.data
+            })
         },
     );
 
@@ -464,20 +469,26 @@ fn sync_file(
         .into());
     }
 
-    let data = synchronize(reference_file_path, &ref_file, incorrect_file_path, inc_file, args)?;
-    write_data_to_file(output_file_path, data)?;
+    let synchronized = synchronize(reference_file_path, &ref_file, incorrect_file_path, inc_file, args)?;
+    write_data_to_file(output_file_path, synchronized.data)?;
 
     Ok(())
 }
 
-/// Returns the content of the incorrect file with corrected timing.
+struct Synchronized {
+    /// The content of the incorrect file with corrected timing.
+    data: Vec<u8>,
+    /// Whether the correction is too small to matter.
+    was_in_sync: bool,
+}
+
 fn synchronize(
     reference_file_path: &Path,
     ref_file: &InputFileHandler,
     incorrect_file_path: &Path,
     inc_file: SubtitleFileHandler,
     args: &Arguments,
-) -> anyhow::Result<Vec<u8>> {
+) -> anyhow::Result<Synchronized> {
     let output_file_format = inc_file.file_format();
 
     let (inc_mask, ref_mask) = if args.match_all_lines {
@@ -654,6 +665,8 @@ fn synchronize(
         println!("warn: writing to an '.idx' file can lead to unexpected results due to restrictions of this format");
     }
 
+    let was_in_sync = folder::is_already_in_sync(inc_file.timespans(), &corrected_timespans);
+
     // incorrect file -> correct file
     let shifted_timespans: Vec<SubtitleEntry> = corrected_timespans
         .into_iter()
@@ -669,7 +682,7 @@ fn synchronize(
         .to_data()
         .map_err(|source| TopLevelErrorKind::FailedToGenerateSubtitleData.with_source(subparse_error(source)))?;
 
-    Ok(data)
+    Ok(Synchronized { data, was_in_sync })
 }
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////

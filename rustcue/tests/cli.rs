@@ -485,4 +485,15 @@ fn folder_sync_fixes_subtitles_and_keeps_the_true_original() {
         ("00:00:09,800".."00:00:10,200").contains(&first_line_start),
         "{first_line_start}"
     );
+    // The aligned file is not touched again, although aligning it once more moves cues slightly.
+    fs::remove_file(scratch.path("broken.mkv")).unwrap();
+    let again = sync_folder(&scratch.0, None);
+    let stdout = String::from_utf8_lossy(&again.stdout);
+    assert_success(&again);
+    assert!(
+        stdout.contains("0 synced, 1 unchanged, 0 failed, 1 skipped"),
+        "{stdout}"
+    );
+    assert_eq!(fs::read_to_string(&subtitle).unwrap(), aligned);
+    assert!(!scratch.path("show.en.srt.bak2").exists());
 }
