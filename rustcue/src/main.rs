@@ -330,9 +330,23 @@ fn prepare_reference_file(path: &Path, args: &Arguments) -> anyhow::Result<Input
         ),
     )?;
 
+    if let InputFileHandler::Subtitle(subtitles) = &ref_file {
+        warn_about_guessed_encoding(path, subtitles, "encoding-ref");
+    }
     ref_file.filter_video_with_min_span_length_ms(500);
 
     Ok(ref_file)
+}
+
+/// A wrong guess often goes unnoticed, because most encodings accept any text.
+fn warn_about_guessed_encoding(path: &Path, subtitles: &SubtitleFileHandler, parameter_name: &str) {
+    if let Some(encoding) = subtitles.guessed_encoding() {
+        println!(
+            "warn: guessed that the encoding of '{}' is {encoding}; if letters are wrong in the output, pass the right one, for example '--{parameter_name} windows-1251'",
+            path.display()
+        );
+        println!();
+    }
 }
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////
@@ -368,6 +382,7 @@ fn sync_folder(folder: &Path, args: &Arguments) -> anyhow::Result<()> {
             println!();
             let inc_file =
                 SubtitleFileHandler::parse_sub_file(subtitle, original, args.encoding_inc, args.sub_fps_inc)?;
+            warn_about_guessed_encoding(subtitle, &inc_file, "encoding-inc");
             anyhow::ensure!(
                 !inc_file.timespans().is_empty(),
                 "'{}' has no subtitle lines",
@@ -451,6 +466,7 @@ fn sync_file(
 
     // open incorrect file before reference file before so that incorrect-file-not-found-errors are not displayed after the long audio extraction
     let inc_file = SubtitleFileHandler::open_sub_file(incorrect_file_path, args.encoding_inc, args.sub_fps_inc)?;
+    warn_about_guessed_encoding(incorrect_file_path, &inc_file, "encoding-inc");
 
     let ref_file = prepare_reference_file(reference_file_path, args)?;
 

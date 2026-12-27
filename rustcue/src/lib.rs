@@ -223,6 +223,7 @@ pub struct SubtitleFileHandler {
     subtitle_file: SubtitleFile,
     subparse_timespans: Vec<subparse::timetypes::TimeSpan>,
     lines_to_match: Vec<bool>,
+    guessed_encoding: Option<&'static str>,
 }
 
 impl SubtitleFileHandler {
@@ -249,16 +250,23 @@ impl SubtitleFileHandler {
         })?;
 
         let mut styles = Vec::new();
+        let mut guessed_encoding = None;
         let parse_result = match file_format {
-            SubtitleFormat::SubRip => text_decoding::decode(sub_data, sub_encoding).and_then(|content| {
-                parse_str(file_format, &content, sub_fps)
-                    .or_else(|_| parse_str(file_format, &srt_repair::repair(&content), sub_fps))
+            // the only format that is not text
+            SubtitleFormat::VobSubSub => parse_bytes(file_format, sub_data, sub_encoding, sub_fps),
+            _ => text_decoding::decode(sub_data, sub_encoding).and_then(|decoded| {
+                let content = decoded.text;
+                guessed_encoding = decoded.guessed_encoding;
+                if file_format == SubtitleFormat::SubStationAlpha {
+                    styles = line_filter::ass_styles(&content);
+                }
+                match parse_str(file_format, &content, sub_fps) {
+                    Err(_) if file_format == SubtitleFormat::SubRip => {
+                        parse_str(file_format, &srt_repair::repair(&content), sub_fps)
+                    }
+                    result => result,
+                }
             }),
-            SubtitleFormat::SubStationAlpha => text_decoding::decode(sub_data, sub_encoding).and_then(|content| {
-                styles = line_filter::ass_styles(&content);
-                parse_str(file_format, &content, sub_fps)
-            }),
-            _ => parse_bytes(file_format, sub_data, sub_encoding, sub_fps),
         };
         let parsed_subtitle_data: SubtitleFile = parse_result.map_err(|source| {
             InputSubtitleErrorKind::ParsingSubtitleFailed(file_path.to_path_buf()).with_source(subparse_error(source))
@@ -284,6 +292,7 @@ impl SubtitleFileHandler {
             file_format: file_format,
             subparse_timespans,
             lines_to_match,
+            guessed_encoding,
             subtitle_file: parsed_subtitle_data,
         })
     }
@@ -299,6 +308,11 @@ impl SubtitleFileHandler {
     /// For every line, whether it takes part in matching.
     pub fn lines_to_match(&self) -> &[bool] {
         &self.lines_to_match
+    }
+
+    /// The encoding the file was read with, if it was guessed and may be wrong.
+    pub fn guessed_encoding(&self) -> Option<&'static str> {
+        self.guessed_encoding
     }
 
     pub fn into_subtitle_file(self) -> subparse::SubtitleFile {

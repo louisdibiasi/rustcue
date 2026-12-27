@@ -189,6 +189,38 @@ fn never_changes_the_text_of_a_valid_srt_file() {
     assert_eq!(fs::read_to_string(&output_path).unwrap(), content);
 }
 
+#[test]
+fn warns_when_the_encoding_is_only_a_guess() {
+    let scratch = Scratch::new("guessed-encoding");
+    let utf8 = scratch.file("utf8.srt", &TWO_CUE_REFERENCE.replace("\nA\n", "\né\n"));
+    let latin1 = |name: &str, content: &str| {
+        let path = scratch.path(name);
+        let data: Vec<u8> = content.chars().map(|c| u8::try_from(c).unwrap()).collect();
+        fs::write(&path, data).unwrap();
+        path
+    };
+    let srt = latin1(
+        "latin1.srt",
+        &TWO_CUE_REFERENCE.replace("\nA\n", "\nCaf\u{e9} d\u{e9}j\u{e0} vu\n"),
+    );
+    let micro_dvd = latin1("latin1.sub", "{30}{60}Caf\u{e9} d\u{e9}j\u{e0} vu\n{90}{120}B\n");
+
+    for (reference, input, flag, other_flag) in [
+        (&utf8, &srt, "--encoding-inc", "--encoding-ref"),
+        (&utf8, &micro_dvd, "--encoding-inc", "--encoding-ref"),
+        (&srt, &utf8, "--encoding-ref", "--encoding-inc"),
+    ] {
+        let output_path = scratch.path("output").with_extension(input.extension().unwrap());
+        let output = rustcue(&[reference, input, &output_path], &["--no-split", "-g"]);
+
+        assert_success(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("guessed"), "{stdout}");
+        assert!(stdout.contains(flag), "{stdout}");
+        assert!(!stdout.contains(other_flag), "{stdout}");
+    }
+}
+
 /// Runs rustcue on two copies of the reference and expects it to fail with a normal error message.
 fn expect_argument_error(name: &str, flag: &str, expected: &str) {
     let scratch = Scratch::new(name);
@@ -342,6 +374,24 @@ fn ignores_lyrics_and_sound_descriptions_but_keeps_and_shifts_them() {
         fs::read_to_string(&output_path).unwrap(),
         srt(&speech_and_others(LATE, &others))
     );
+}
+
+/// The lines of the first scene are spoken, but all in parentheses. The scenes need different shifts.
+#[test]
+fn uses_a_scene_of_parenthesized_dialogue_for_matching() {
+    let scenes = |first: u32, second: u32| {
+        let aside = [10, 17, 30, 41, 58, 69, 85, 102].map(|start| (start + first, "(Spoken aside)"));
+        let plain = [170, 181, 212, 250, 261, 290, 310, 335].map(|start| (start + second, "Where were you?"));
+        srt(&[aside, plain].concat())
+    };
+    let scratch = Scratch::new("asides");
+    let reference = scratch.file("reference.srt", &scenes(0, 0));
+    let input = scratch.file("input.srt", &scenes(4, 14));
+    let output_path = scratch.path("output.srt");
+
+    assert_success(&rustcue(&[&reference, &input, &output_path], &["-g"]));
+
+    assert_eq!(fs::read_to_string(&output_path).unwrap(), scenes(0, 0));
 }
 
 #[test]
