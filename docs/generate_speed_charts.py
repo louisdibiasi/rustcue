@@ -14,8 +14,8 @@ def draw(filename, title, subtitle, groups):
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="title desc">',
            f'<title id="title">{html.escape(title)}</title>',
            f'<desc id="desc">{html.escape(subtitle)}</desc>',
-           f'<rect width="{width}" height="{height}" fill="#ffffff"/>',
-           f'<g font-family="Arial, sans-serif" fill="#20252b"><text x="24" y="32" font-size="22" font-weight="bold">{html.escape(title)}</text>',
+           f'<rect width="{width}" height="{height}" fill="#0d1117"/>',
+           f'<g font-family="Arial, sans-serif" fill="#e6edf3"><text x="24" y="32" font-size="22" font-weight="bold">{html.escape(title)}</text>',
            f'<text x="24" y="57" font-size="14">{html.escape(subtitle)}</text>']
     y = 90
     for group, rows in groups:
@@ -27,7 +27,7 @@ def draw(filename, title, subtitle, groups):
                 out.append(f'<text x="260" y="{y+17}" font-size="14">failed</text>')
             else:
                 bar = 445 * value / maximum
-                color = '#245f9e' if accent else '#737b84'
+                color = '#2f81f7' if accent else '#6e7681'
                 out.append(f'<rect x="260" y="{y}" width="{bar:.2f}" height="23" fill="{color}"/>')
                 # Small bars need an outside label to stay readable.
                 if bar >= 68:
@@ -48,8 +48,3 @@ rows = DATA['results']
 minutes = 30 if any(r['minutes'] == 30 for r in rows) else max(r['minutes'] for r in rows)
 groups = [(f'{kind.title()} reference, {minutes} minutes', [(engine, value(rows, kind, minutes, engine), engine == 'rustcue') for engine in ('rustcue', 'alass', 'ffsubsync')]) for kind in ('subtitle', 'audio')]
 draw('speed.svg', 'Single-file speed', f"Generated inputs · median of {DATA['runs']} runs · lower is faster", groups)
-old = DATA['before_optimization']['results']
-groups = [(f'{kind.title()} reference, 30 minutes', [('Before optimization', value(old, kind, 30), False), ('After optimization', value(rows, kind, 30), True)]) for kind in ('subtitle', 'audio')]
-draw('speed-single-before-after.svg', 'rustcue before and after', f"Generated single files · medians: 3 before, {DATA['runs']} after · lower is faster", groups)
-groups = [(case['label'], [('Before optimization', case['before_seconds'], False), ('After optimization', case['after_seconds'], True)]) for case in DATA['folder_comparison']['cases']]
-draw('speed-folder-before-after.svg', 'Folder dry-run speed', 'Generated inputs · median of 3 runs · lower is faster', groups)

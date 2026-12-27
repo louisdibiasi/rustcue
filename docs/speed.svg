@@ -1,27 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="820" height="380" viewBox="0 0 820 380" role="img" aria-labelledby="title desc">
 <title id="title">Single-file speed</title>
 <desc id="desc">Generated inputs · median of 3 runs · lower is faster</desc>
-<rect width="820" height="380" fill="#ffffff"/>
-<g font-family="Arial, sans-serif" fill="#20252b"><text x="24" y="32" font-size="22" font-weight="bold">Single-file speed</text>
+<rect width="820" height="380" fill="#0d1117"/>
+<g font-family="Arial, sans-serif" fill="#e6edf3"><text x="24" y="32" font-size="22" font-weight="bold">Single-file speed</text>
 <text x="24" y="57" font-size="14">Generated inputs · median of 3 runs · lower is faster</text>
 <text x="24" y="90" font-size="16" font-weight="bold">Subtitle reference, 30 minutes</text>
 <text x="24" y="121" font-size="14">rustcue</text>
-<rect x="260" y="104" width="23.01" height="23" fill="#245f9e"/>
+<rect x="260" y="104" width="23.01" height="23" fill="#2f81f7"/>
 <text x="291.01" y="120" font-size="13">0.090 s</text>
 <text x="24" y="153" font-size="14">alass</text>
-<rect x="260" y="136" width="41.98" height="23" fill="#737b84"/>
+<rect x="260" y="136" width="41.98" height="23" fill="#6e7681"/>
 <text x="309.98" y="152" font-size="13">0.164 s</text>
 <text x="24" y="185" font-size="14">ffsubsync</text>
-<rect x="260" y="168" width="140.20" height="23" fill="#737b84"/>
+<rect x="260" y="168" width="140.20" height="23" fill="#6e7681"/>
 <text x="393.20" y="184" text-anchor="end" font-size="13" fill="#fff">0.546 s</text>
 <text x="24" y="230" font-size="16" font-weight="bold">Audio reference, 30 minutes</text>
 <text x="24" y="261" font-size="14">rustcue</text>
-<rect x="260" y="244" width="81.71" height="23" fill="#245f9e"/>
+<rect x="260" y="244" width="81.71" height="23" fill="#2f81f7"/>
 <text x="334.71" y="260" text-anchor="end" font-size="13" fill="#fff">0.318 s</text>
 <text x="24" y="293" font-size="14">alass</text>
-<rect x="260" y="276" width="160.43" height="23" fill="#737b84"/>
+<rect x="260" y="276" width="160.43" height="23" fill="#6e7681"/>
 <text x="413.43" y="292" text-anchor="end" font-size="13" fill="#fff">0.625 s</text>
 <text x="24" y="325" font-size="14">ffsubsync</text>
-<rect x="260" y="308" width="445.00" height="23" fill="#737b84"/>
+<rect x="260" y="308" width="445.00" height="23" fill="#6e7681"/>
 <text x="698.00" y="324" text-anchor="end" font-size="13" fill="#fff">1.734 s</text>
 </g></svg>

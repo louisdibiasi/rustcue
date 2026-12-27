@@ -40,10 +40,6 @@ These are medians of three runs on generated inputs on one Windows machine. They
 
 ![Speed with 30-minute subtitle and audio references](docs/speed.svg)
 
-![Single-file speed before and after optimization](docs/speed-single-before-after.svg)
-
-![Folder dry-run speed before and after optimization](docs/speed-folder-before-after.svg)
-
 ## Limits
 
 Check the result before deleting a backup. Audio can align badly, and some bad results give no warning. See [formats and folder behavior](docs/formats.md) and the [integration guide](docs/integrations.md).
