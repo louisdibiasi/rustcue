@@ -571,5 +571,214 @@
       "median_peak_bytes": 164585472,
       "median_cue_error_ms": 390.0
     }
-  ]
+  ],
+  "before_optimization": {
+    "source": "b73ba52:docs/speed-results.json; rustcue build 61e6e9c",
+    "python": "3.15.0 free-threading build (tags/v3.15.0:d220409, Oct  9 2026, 11:48:16) [MSC v.1951 64 bit (AMD64)]",
+    "results": [
+      {
+        "reference": "subtitle",
+        "minutes": 2,
+        "engine": "rustcue",
+        "trials": [
+          {
+            "exit_code": 0,
+            "seconds": 0.02787940000052913,
+            "peak_bytes": 13082624,
+            "median_cue_error_ms": 0.0,
+            "worst_cue_error_ms": 0
+          },
+          {
+            "exit_code": 0,
+            "seconds": 0.03981339999882039,
+            "peak_bytes": 10768384,
+            "median_cue_error_ms": 0.0,
+            "worst_cue_error_ms": 0
+          },
+          {
+            "exit_code": 0,
+            "seconds": 0.03960140000162937,
+            "peak_bytes": 10997760,
+            "median_cue_error_ms": 0.0,
+            "worst_cue_error_ms": 0
+          }
+        ],
+        "median_seconds": 0.03960140000162937,
+        "median_peak_bytes": 10997760,
+        "median_cue_error_ms": 0.0
+      },
+      {
+        "reference": "audio",
+        "minutes": 2,
+        "engine": "rustcue",
+        "trials": [
+          {
+            "exit_code": 0,
+            "seconds": 0.136813400000392,
+            "peak_bytes": 41291776,
+            "median_cue_error_ms": 578.0,
+            "worst_cue_error_ms": 749
+          },
+          {
+            "exit_code": 0,
+            "seconds": 0.1272399999998015,
+            "peak_bytes": 41418752,
+            "median_cue_error_ms": 578.0,
+            "worst_cue_error_ms": 749
+          },
+          {
+            "exit_code": 0,
+            "seconds": 0.12258330000076967,
+            "peak_bytes": 40792064,
+            "median_cue_error_ms": 578.0,
+            "worst_cue_error_ms": 749
+          }
+        ],
+        "median_seconds": 0.1272399999998015,
+        "median_peak_bytes": 41291776,
+        "median_cue_error_ms": 578.0
+      },
+      {
+        "reference": "subtitle",
+        "minutes": 10,
+        "engine": "rustcue",
+        "trials": [
+          {
+            "exit_code": 0,
+            "seconds": 0.04052140000021609,
+            "peak_bytes": 14127104,
+            "median_cue_error_ms": 0.0,
+            "worst_cue_error_ms": 0
+          },
+          {
+            "exit_code": 0,
+            "seconds": 0.05309870000019146,
+            "peak_bytes": 14921728,
+            "median_cue_error_ms": 0.0,
+            "worst_cue_error_ms": 0
+          },
+          {
+            "exit_code": 0,
+            "seconds": 0.0449255000003177,
+            "peak_bytes": 14082048,
+            "median_cue_error_ms": 0.0,
+            "worst_cue_error_ms": 0
+          }
+        ],
+        "median_seconds": 0.0449255000003177,
+        "median_peak_bytes": 14127104,
+        "median_cue_error_ms": 0.0
+      },
+      {
+        "reference": "audio",
+        "minutes": 10,
+        "engine": "rustcue",
+        "trials": [
+          {
+            "exit_code": 0,
+            "seconds": 0.1849930000007589,
+            "peak_bytes": 41381888,
+            "median_cue_error_ms": 434.0,
+            "worst_cue_error_ms": 434
+          },
+          {
+            "exit_code": 0,
+            "seconds": 0.18087190000005648,
+            "peak_bytes": 41414656,
+            "median_cue_error_ms": 434.0,
+            "worst_cue_error_ms": 434
+          },
+          {
+            "exit_code": 0,
+            "seconds": 0.1805902000014612,
+            "peak_bytes": 41459712,
+            "median_cue_error_ms": 434.0,
+            "worst_cue_error_ms": 434
+          }
+        ],
+        "median_seconds": 0.18087190000005648,
+        "median_peak_bytes": 41414656,
+        "median_cue_error_ms": 434.0
+      },
+      {
+        "reference": "subtitle",
+        "minutes": 30,
+        "engine": "rustcue",
+        "trials": [
+          {
+            "exit_code": 0,
+            "seconds": 0.1514688000006572,
+            "peak_bytes": 36765696,
+            "median_cue_error_ms": 0.0,
+            "worst_cue_error_ms": 0
+          },
+          {
+            "exit_code": 0,
+            "seconds": 0.16895629999999073,
+            "peak_bytes": 35639296,
+            "median_cue_error_ms": 0.0,
+            "worst_cue_error_ms": 0
+          },
+          {
+            "exit_code": 0,
+            "seconds": 0.1563834999997198,
+            "peak_bytes": 35721216,
+            "median_cue_error_ms": 0.0,
+            "worst_cue_error_ms": 0
+          }
+        ],
+        "median_seconds": 0.1563834999997198,
+        "median_peak_bytes": 35721216,
+        "median_cue_error_ms": 0.0
+      },
+      {
+        "reference": "audio",
+        "minutes": 30,
+        "engine": "rustcue",
+        "trials": [
+          {
+            "exit_code": 0,
+            "seconds": 0.42174270000032266,
+            "peak_bytes": 42205184,
+            "median_cue_error_ms": 383.0,
+            "worst_cue_error_ms": 383
+          },
+          {
+            "exit_code": 0,
+            "seconds": 0.4010027000003902,
+            "peak_bytes": 42795008,
+            "median_cue_error_ms": 383.0,
+            "worst_cue_error_ms": 383
+          },
+          {
+            "exit_code": 0,
+            "seconds": 0.417765899999722,
+            "peak_bytes": 42201088,
+            "median_cue_error_ms": 383.0,
+            "worst_cue_error_ms": 383
+          }
+        ],
+        "median_seconds": 0.417765899999722,
+        "median_peak_bytes": 42205184,
+        "median_cue_error_ms": 383.0
+      }
+    ]
+  },
+  "folder_comparison": {
+    "source": "docs/speed.md at 40b6b08; three-run medians, individual trials not recorded",
+    "before_commit": "b73ba52",
+    "after": "optimized 0.2.0 working tree",
+    "cases": [
+      {
+        "label": "25 videos, 1 subtitle each",
+        "before_seconds": 3.808,
+        "after_seconds": 1.222
+      },
+      {
+        "label": "10 videos, 4 subtitles each",
+        "before_seconds": 2.61,
+        "after_seconds": 0.952
+      }
+    ]
+  }
 }

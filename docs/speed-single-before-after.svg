@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="316" viewBox="0 0 820 316" role="img" aria-labelledby="title desc">
+<title id="title">rustcue before and after</title>
+<desc id="desc">Generated single files · medians: 3 before, 3 after · lower is faster</desc>
+<rect width="820" height="316" fill="#ffffff"/>
+<g font-family="Arial, sans-serif" fill="#20252b"><text x="24" y="32" font-size="22" font-weight="bold">rustcue before and after</text>
+<text x="24" y="57" font-size="14">Generated single files · medians: 3 before, 3 after · lower is faster</text>
+<text x="24" y="90" font-size="16" font-weight="bold">Subtitle reference, 30 minutes</text>
+<text x="24" y="121" font-size="14">Before optimization</text>
+<rect x="260" y="104" width="166.58" height="23" fill="#737b84"/>
+<text x="419.58" y="120" text-anchor="end" font-size="13" fill="#fff">0.156 s</text>
+<text x="24" y="153" font-size="14">After optimization</text>
+<rect x="260" y="136" width="95.51" height="23" fill="#245f9e"/>
+<text x="348.51" y="152" text-anchor="end" font-size="13" fill="#fff">0.090 s</text>
+<text x="24" y="198" font-size="16" font-weight="bold">Audio reference, 30 minutes</text>
+<text x="24" y="229" font-size="14">Before optimization</text>
+<rect x="260" y="212" width="445.00" height="23" fill="#737b84"/>
+<text x="698.00" y="228" text-anchor="end" font-size="13" fill="#fff">0.418 s</text>
+<text x="24" y="261" font-size="14">After optimization</text>
+<rect x="260" y="244" width="339.13" height="23" fill="#245f9e"/>
+<text x="592.13" y="260" text-anchor="end" font-size="13" fill="#fff">0.318 s</text>
+</g></svg>

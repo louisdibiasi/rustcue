@@ -15,3 +15,5 @@ test_data/*
 !/test_data/rename-baseline/
 !/test_data/rename-baseline/*.srt
 /test_data/rename-baseline/*.local.srt
+!/docs/speed-single-before-after.svg
+!/docs/speed-folder-before-after.svg

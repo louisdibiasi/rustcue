@@ -119,29 +119,6 @@ def generate(folder, minutes):
     return truth, incoming, audio, spans
 
 
-def chart(rows, path):
-    width = 1000
-    height = 80 + 29 * len(rows)
-    max_time = max((r["median_seconds"] or 0 for r in rows), default=1) or 1
-    colors = {"rustcue": "#1b5e9b", "alass": "#a34a00", "ffsubsync": "#386641"}
-    lines = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
-             f'<rect width="{width}" height="{height}" fill="#fff"/>',
-             '<text x="16" y="26" fill="#111" font-family="sans-serif" font-size="17">Median seconds (lower is faster); synthetic inputs</text>']
-    for i, row in enumerate(rows):
-        y = 52 + 29 * i
-        label = f'{row["reference"]} {row["minutes"]} min / {row["engine"]}'
-        value = row["median_seconds"]
-        lines.append(f'<text x="16" y="{y+13}" fill="#111" font-family="sans-serif" font-size="13">{label}</text>')
-        if value is not None:
-            bar = max(1, 560 * value / max_time)
-            lines.append(f'<rect x="250" y="{y}" width="{bar:.1f}" height="16" fill="{colors[row["engine"]]}"/>')
-            lines.append(f'<text x="{260+bar:.1f}" y="{y+13}" fill="#111" font-family="sans-serif" font-size="13">{value:.2f}s</text>')
-        else:
-            lines.append(f'<text x="250" y="{y+13}" fill="#a00000" font-family="sans-serif" font-size="13">failed</text>')
-    lines.append('</svg>')
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("rustcue", "alass", "ffsubsync-python", "ffmpeg", "ffprobe"):
@@ -191,8 +168,14 @@ def main():
                   memory="sampled peak sum of working sets of process and descendants; shared pages can be counted more than once",
                   inputs="synthetic voiced tones and subtitle timings, constant 2800 ms delay", results=rows)
     docs = Path(__file__).resolve().parent / "docs"
-    (docs / "speed-results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    chart(rows, docs / "speed.svg")
+    result_path = docs / "speed-results.json"
+    if result_path.exists():
+        previous = json.loads(result_path.read_text(encoding="utf-8"))
+        for key in ("before_optimization", "folder_comparison"):
+            if key in previous:
+                report[key] = previous[key]
+    result_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    subprocess.run([sys.executable, str(docs / "generate_speed_charts.py")], check=True)
 
 
 if __name__ == "__main__":

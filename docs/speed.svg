@@ -1,58 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="602" viewBox="0 0 1000 602">
-<rect width="1000" height="602" fill="#fff"/>
-<text x="16" y="26" fill="#111" font-family="sans-serif" font-size="17">Median seconds (lower is faster); synthetic inputs</text>
-<text x="16" y="65" fill="#111" font-family="sans-serif" font-size="13">subtitle 2 min / rustcue</text>
-<rect x="250" y="52" width="12.9" height="16" fill="#1b5e9b"/>
-<text x="272.9" y="65" fill="#111" font-family="sans-serif" font-size="13">0.04s</text>
-<text x="16" y="94" fill="#111" font-family="sans-serif" font-size="13">subtitle 2 min / alass</text>
-<rect x="250" y="81" width="12.7" height="16" fill="#a34a00"/>
-<text x="272.7" y="94" fill="#111" font-family="sans-serif" font-size="13">0.04s</text>
-<text x="16" y="123" fill="#111" font-family="sans-serif" font-size="13">subtitle 2 min / ffsubsync</text>
-<rect x="250" y="110" width="94.6" height="16" fill="#386641"/>
-<text x="354.6" y="123" fill="#111" font-family="sans-serif" font-size="13">0.29s</text>
-<text x="16" y="152" fill="#111" font-family="sans-serif" font-size="13">audio 2 min / rustcue</text>
-<rect x="250" y="139" width="41.8" height="16" fill="#1b5e9b"/>
-<text x="301.8" y="152" fill="#111" font-family="sans-serif" font-size="13">0.13s</text>
-<text x="16" y="181" fill="#111" font-family="sans-serif" font-size="13">audio 2 min / alass</text>
-<rect x="250" y="168" width="50.3" height="16" fill="#a34a00"/>
-<text x="310.3" y="181" fill="#111" font-family="sans-serif" font-size="13">0.16s</text>
-<text x="16" y="210" fill="#111" font-family="sans-serif" font-size="13">audio 2 min / ffsubsync</text>
-<rect x="250" y="197" width="185.8" height="16" fill="#386641"/>
-<text x="445.8" y="210" fill="#111" font-family="sans-serif" font-size="13">0.58s</text>
-<text x="16" y="239" fill="#111" font-family="sans-serif" font-size="13">subtitle 10 min / rustcue</text>
-<rect x="250" y="226" width="13.3" height="16" fill="#1b5e9b"/>
-<text x="273.3" y="239" fill="#111" font-family="sans-serif" font-size="13">0.04s</text>
-<text x="16" y="268" fill="#111" font-family="sans-serif" font-size="13">subtitle 10 min / alass</text>
-<rect x="250" y="255" width="18.0" height="16" fill="#a34a00"/>
-<text x="278.0" y="268" fill="#111" font-family="sans-serif" font-size="13">0.06s</text>
-<text x="16" y="297" fill="#111" font-family="sans-serif" font-size="13">subtitle 10 min / ffsubsync</text>
-<rect x="250" y="284" width="108.7" height="16" fill="#386641"/>
-<text x="368.7" y="297" fill="#111" font-family="sans-serif" font-size="13">0.34s</text>
-<text x="16" y="326" fill="#111" font-family="sans-serif" font-size="13">audio 10 min / rustcue</text>
-<rect x="250" y="313" width="57.1" height="16" fill="#1b5e9b"/>
-<text x="317.1" y="326" fill="#111" font-family="sans-serif" font-size="13">0.18s</text>
-<text x="16" y="355" fill="#111" font-family="sans-serif" font-size="13">audio 10 min / alass</text>
-<rect x="250" y="342" width="84.5" height="16" fill="#a34a00"/>
-<text x="344.5" y="355" fill="#111" font-family="sans-serif" font-size="13">0.26s</text>
-<text x="16" y="384" fill="#111" font-family="sans-serif" font-size="13">audio 10 min / ffsubsync</text>
-<rect x="250" y="371" width="278.9" height="16" fill="#386641"/>
-<text x="538.9" y="384" fill="#111" font-family="sans-serif" font-size="13">0.86s</text>
-<text x="16" y="413" fill="#111" font-family="sans-serif" font-size="13">subtitle 30 min / rustcue</text>
-<rect x="250" y="400" width="29.0" height="16" fill="#1b5e9b"/>
-<text x="289.0" y="413" fill="#111" font-family="sans-serif" font-size="13">0.09s</text>
-<text x="16" y="442" fill="#111" font-family="sans-serif" font-size="13">subtitle 30 min / alass</text>
-<rect x="250" y="429" width="52.8" height="16" fill="#a34a00"/>
-<text x="312.8" y="442" fill="#111" font-family="sans-serif" font-size="13">0.16s</text>
-<text x="16" y="471" fill="#111" font-family="sans-serif" font-size="13">subtitle 30 min / ffsubsync</text>
-<rect x="250" y="458" width="176.4" height="16" fill="#386641"/>
-<text x="436.4" y="471" fill="#111" font-family="sans-serif" font-size="13">0.55s</text>
-<text x="16" y="500" fill="#111" font-family="sans-serif" font-size="13">audio 30 min / rustcue</text>
-<rect x="250" y="487" width="102.8" height="16" fill="#1b5e9b"/>
-<text x="362.8" y="500" fill="#111" font-family="sans-serif" font-size="13">0.32s</text>
-<text x="16" y="529" fill="#111" font-family="sans-serif" font-size="13">audio 30 min / alass</text>
-<rect x="250" y="516" width="201.9" height="16" fill="#a34a00"/>
-<text x="461.9" y="529" fill="#111" font-family="sans-serif" font-size="13">0.63s</text>
-<text x="16" y="558" fill="#111" font-family="sans-serif" font-size="13">audio 30 min / ffsubsync</text>
-<rect x="250" y="545" width="560.0" height="16" fill="#386641"/>
-<text x="820.0" y="558" fill="#111" font-family="sans-serif" font-size="13">1.73s</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="380" viewBox="0 0 820 380" role="img" aria-labelledby="title desc">
+<title id="title">Single-file speed</title>
+<desc id="desc">Generated inputs · median of 3 runs · lower is faster</desc>
+<rect width="820" height="380" fill="#ffffff"/>
+<g font-family="Arial, sans-serif" fill="#20252b"><text x="24" y="32" font-size="22" font-weight="bold">Single-file speed</text>
+<text x="24" y="57" font-size="14">Generated inputs · median of 3 runs · lower is faster</text>
+<text x="24" y="90" font-size="16" font-weight="bold">Subtitle reference, 30 minutes</text>
+<text x="24" y="121" font-size="14">rustcue</text>
+<rect x="260" y="104" width="23.01" height="23" fill="#245f9e"/>
+<text x="291.01" y="120" font-size="13">0.090 s</text>
+<text x="24" y="153" font-size="14">alass</text>
+<rect x="260" y="136" width="41.98" height="23" fill="#737b84"/>
+<text x="309.98" y="152" font-size="13">0.164 s</text>
+<text x="24" y="185" font-size="14">ffsubsync</text>
+<rect x="260" y="168" width="140.20" height="23" fill="#737b84"/>
+<text x="393.20" y="184" text-anchor="end" font-size="13" fill="#fff">0.546 s</text>
+<text x="24" y="230" font-size="16" font-weight="bold">Audio reference, 30 minutes</text>
+<text x="24" y="261" font-size="14">rustcue</text>
+<rect x="260" y="244" width="81.71" height="23" fill="#245f9e"/>
+<text x="334.71" y="260" text-anchor="end" font-size="13" fill="#fff">0.318 s</text>
+<text x="24" y="293" font-size="14">alass</text>
+<rect x="260" y="276" width="160.43" height="23" fill="#737b84"/>
+<text x="413.43" y="292" text-anchor="end" font-size="13" fill="#fff">0.625 s</text>
+<text x="24" y="325" font-size="14">ffsubsync</text>
+<rect x="260" y="308" width="445.00" height="23" fill="#737b84"/>
+<text x="698.00" y="324" text-anchor="end" font-size="13" fill="#fff">1.734 s</text>
+</g></svg>
