@@ -68,7 +68,8 @@ fn issue_34_silent_scene_transition_with_a_constant_offset() {
     let default_error = max_error(&default_splits(detected_speech, &input), &expected);
     let no_split_error = max_error(&no_split(detected_speech, &input), &expected);
     println!("#34 with missing late speech (ms): default={default_error}, no-split={no_split_error}");
-    assert!(default_error >= 60_000);
+    // The best detected peak no longer jumps over a minute, although missing speech can still misalign cues.
+    assert!(default_error <= 15_000);
     assert_eq!(no_split_error, 0);
 }
 

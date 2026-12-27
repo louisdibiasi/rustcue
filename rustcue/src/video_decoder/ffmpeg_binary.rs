@@ -198,14 +198,17 @@ pub fn check_tools() -> Result<(), MissingToolsError> {
     let missing: Vec<String> = [("ffmpeg", ffmpeg_path()), ("ffprobe", ffprobe_path())]
         .into_iter()
         .filter_map(|(program, path)| {
-            Command::new(&path)
+            let status = Command::new(&path)
                 .arg("-version")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status()
-                .err()
-                .map(|error| format!("{program} ('{}': {error})", path.display()))
+                .status();
+            match status {
+                Ok(status) if status.success() => None,
+                Ok(status) => Some(format!("{program} ('{}': exited with {status})", path.display())),
+                Err(error) => Some(format!("{program} ('{}': {error})", path.display())),
+            }
         })
         .collect();
 

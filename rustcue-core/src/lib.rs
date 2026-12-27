@@ -159,20 +159,21 @@ pub fn get_split_rating(
     split_penalty: f64,
     score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
 ) -> Score {
-    let mut total_rating = get_nosplit_rating_iter(ref_spans.iter().cloned(), in_spans.iter().cloned(), score_fn);
-
-    let nosplit_bonus = denormalize_split_penalty(ref_spans.len(), in_spans.len(), split_penalty);
-
-    total_rating = Rating::add_mul_usize(
-        total_rating,
-        -nosplit_bonus,
-        offets
-            .iter()
-            .cloned()
-            .zip(offets.iter().skip(1).cloned())
-            .filter(|(o1, o2)| o1 != o2)
-            .count(),
-    );
+    assert_eq!(in_spans.len(), offets.len());
+    let shifted: Vec<TimeSpan> = in_spans
+        .iter()
+        .zip(offets)
+        .map(|(&span, &offset)| span + offset)
+        .collect();
+    let (ref_prepared, _) = prepare_time_spans(ref_spans);
+    let (in_prepared, _) = prepare_time_spans(&shifted);
+    if ref_prepared.is_empty() || in_prepared.is_empty() {
+        return 0.;
+    }
+    let nosplit_bonus = denormalize_split_penalty(ref_prepared.len(), in_prepared.len(), split_penalty);
+    let mut total_rating = get_nosplit_rating_iter(ref_prepared.into_iter(), in_prepared.into_iter(), score_fn);
+    let split_count = offets.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    total_rating = Rating::add_mul_usize(total_rating, -nosplit_bonus, split_count);
 
     total_rating.score_as_f64()
 }
@@ -300,5 +301,19 @@ mod tests {
     /// All test time span sequences (some are predefined some are random).
     pub fn get_random_prepared_test_time_spans() -> Vec<TimeSpan> {
         prepare_time_spans(&generate_random_time_spans()).0
+    }
+    #[test]
+    fn split_rating_applies_offsets_and_ignores_zero_length_spans() {
+        let span = |a: i64, b: i64| TimeSpan::new(TimePoint::from(a), TimePoint::from(b));
+        let reference = [span(1000, 2000), span(5000, 6000)];
+        let shifted_input = [span(3000, 4000), span(3000, 3000), span(9000, 10_000)];
+        let offsets = [
+            TimeDelta::from_i64(-2000),
+            TimeDelta::from_i64(-2000),
+            TimeDelta::from_i64(-4000),
+        ];
+        let score = get_split_rating(&reference, &shifted_input, &offsets, 7.0, standard_scoring);
+        let expected = 2.0 - 2.0 * 7.0 / 1000.0;
+        assert!((score - expected).abs() < 1e-6, "score={score}, expected={expected}");
     }
 }

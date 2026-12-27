@@ -223,13 +223,16 @@ impl RatingBuffer {
                 let start_rating = segment.start_rating();
                 let end_rating = segment.end_rating(segment.end_point - segment_start);
 
+                let (mut current_max, mut current_max_point) = (current_max, current_max_point);
                 if start_rating > current_max {
-                    (start_rating, segment_start, segment.end_point)
-                } else if end_rating > current_max {
-                    (start_rating, segment.end_point - TimeDelta::one(), segment.end_point)
-                } else {
-                    (current_max, current_max_point, segment.end_point)
+                    current_max = start_rating;
+                    current_max_point = segment_start;
                 }
+                if end_rating > current_max {
+                    current_max = end_rating;
+                    current_max_point = segment.end_point - TimeDelta::one();
+                }
+                (current_max, current_max_point, segment.end_point)
             },
         );
         (max, max_point)
@@ -2182,5 +2185,53 @@ impl<I: DI> Iterator for DualSimplifyIterator<I> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(end_point: i64, start_rating: f64, delta: f64) -> RatingSegment {
+        RatingSegment {
+            end_point: TimeDelta::from_i64(end_point),
+            data: RatingInfo {
+                rating: Rating::convert_from_f64(start_rating),
+                delta: RatingDelta::convert_from_f64(delta),
+            },
+        }
+    }
+
+    #[test]
+    fn maximum_tracks_end_rating_of_rising_segment_before_lower_plateau() {
+        let buffer = RatingBuffer {
+            start: TimeDelta::zero(),
+            buffer: vec![seg(10, 0.0, 10.0), seg(20, 50.0, 0.0)],
+        };
+        let (max_rating, max_point) = buffer.maximum();
+        assert_eq!(max_point, TimeDelta::from_i64(9));
+        assert_eq!(max_rating, Rating::convert_from_f64(90.0));
+    }
+
+    #[test]
+    fn maximum_picks_end_rating_when_rising_segment_starts_above_current_max() {
+        let buffer = RatingBuffer {
+            start: TimeDelta::zero(),
+            buffer: vec![seg(10, 10.0, 10.0)],
+        };
+        let (max_rating, max_point) = buffer.maximum();
+        assert_eq!(max_point, TimeDelta::from_i64(9));
+        assert_eq!(max_rating, Rating::convert_from_f64(100.0));
+    }
+
+    #[test]
+    fn maximum_keeps_earliest_offset_on_flat_tie() {
+        let buffer = RatingBuffer {
+            start: TimeDelta::zero(),
+            buffer: vec![seg(10, 5.0, 0.0), seg(20, 5.0, 0.0)],
+        };
+        let (max_rating, max_point) = buffer.maximum();
+        assert_eq!(max_point, TimeDelta::zero());
+        assert_eq!(max_rating, Rating::convert_from_f64(5.0));
     }
 }

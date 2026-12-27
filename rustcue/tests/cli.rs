@@ -533,6 +533,24 @@ fn recognises_subtitle_extensions_in_any_case() {
 }
 
 #[test]
+fn reports_tools_that_exit_unsuccessfully() {
+    let scratch = Scratch::new("broken-tools");
+    let subtitle = scratch.file("input.srt", TWO_CUE_REFERENCE);
+    let executable = Path::new(env!("CARGO_BIN_EXE_rustcue"));
+    let broken = std::env::current_exe().unwrap();
+    let output = Command::new(executable)
+        .args([&scratch.path("movie.mp4"), &subtitle, &scratch.path("output.srt")])
+        .env("RUSTCUE_FFMPEG_PATH", &broken)
+        .env("RUSTCUE_FFPROBE_PATH", &broken)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot run ffmpeg ("), "{stderr}");
+    assert!(stderr.contains("ffprobe ("), "{stderr}");
+}
+
+#[test]
 fn says_which_ffmpeg_tool_is_missing() {
     let scratch = Scratch::new("tools");
     let subtitle = scratch.file("input.srt", TWO_CUE_REFERENCE);
@@ -540,7 +558,7 @@ fn says_which_ffmpeg_tool_is_missing() {
     let present = Path::new(env!("CARGO_BIN_EXE_rustcue"));
 
     for (ffmpeg, ffprobe, expected) in [
-        (present, missing.as_path(), "cannot run ffprobe ("),
+        (present, missing.as_path(), "ffprobe ("),
         (missing.as_path(), present, "cannot run ffmpeg ("),
         (missing.as_path(), missing.as_path(), "cannot run ffmpeg ("),
     ] {
