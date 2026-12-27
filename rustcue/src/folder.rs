@@ -151,7 +151,10 @@ pub fn plan(files: &[PathBuf]) -> Plan {
                 Some(rest) if rest.starts_with('.') => {
                     if rest[1..].split('.').all(is_language_or_kind) {
                         candidates.push(index);
-                    } else {
+                    } else if unknown_suffix
+                        .as_ref()
+                        .is_none_or(|(_, best): &(usize, String)| rest.len() < best.len())
+                    {
                         unknown_suffix = Some((index, rest.to_string()));
                     }
                 }
@@ -297,18 +300,24 @@ fn parent_folder(path: &Path) -> &Path {
 
 /// Renames the file to a new backup name. If its content is not `original` it stays where it is.
 fn move_to_backup(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
+    let metadata = fs::symlink_metadata(path)?;
+    anyhow::ensure!(metadata.is_file(), "subtitle is no longer a regular file");
+    anyhow::ensure!(!metadata.permissions().readonly(), "subtitle is read-only");
     anyhow::ensure!(
         read_file_to_bytes(path)? == original,
         "subtitle changed during synchronization"
     );
     let backup = reserve_backup_name(path)?;
     if let Err(error) = fs::rename(path, &backup) {
-        fs::remove_file(&backup)?;
-        return Err(error.into());
+        return Err(finish_failed_backup_rename(&backup, error));
     }
     let verified = (|| -> anyhow::Result<()> {
         #[cfg(unix)]
         fs::File::open(parent_folder(path))?.sync_all()?;
+        anyhow::ensure!(
+            fs::symlink_metadata(&backup)?.is_file(),
+            "subtitle is no longer a regular file"
+        );
         anyhow::ensure!(
             read_file_to_bytes(&backup)? == original,
             "subtitle changed before replacement"
@@ -318,6 +327,16 @@ fn move_to_backup(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
     match verified {
         Ok(()) => Ok(backup),
         Err(error) => Err(put_back(&backup, path, error)),
+    }
+}
+
+fn finish_failed_backup_rename(backup: &Path, rename_error: io::Error) -> anyhow::Error {
+    match fs::remove_file(backup) {
+        Ok(()) => rename_error.into(),
+        Err(error) => anyhow::Error::from(rename_error).context(format!(
+            "empty backup placeholder '{}' could not be removed ({error})",
+            backup.display()
+        )),
     }
 }
 
@@ -475,6 +494,25 @@ mod tests {
             assert_eq!(skipped.len(), 1, "{names:?}");
             assert_eq!(skipped[0].0, subtitle);
             assert!(skipped[0].1.contains(reason), "{names:?}: {}", skipped[0].1);
+        }
+    }
+
+    #[test]
+    fn names_the_closest_video_when_a_subtitle_has_an_unknown_suffix() {
+        for names in [
+            ["Show.2024.mkv", "Show.mkv", "Show.2024.Director.srt"],
+            ["Show.mkv", "Show.2024.mkv", "Show.2024.Director.srt"],
+        ] {
+            let (pairs, skipped) = plan_names(&names);
+            assert!(pairs.is_empty(), "{names:?}: {pairs:?}");
+            assert_eq!(skipped.len(), 1, "{names:?}");
+            assert!(
+                skipped[0]
+                    .1
+                    .contains("'Show.2024.mkv': '.director' is not a known language"),
+                "{names:?}: {}",
+                skipped[0].1
+            );
         }
     }
 
@@ -642,6 +680,38 @@ mod tests {
         assert_eq!(scratch.names(), ["a.srt", "a.srt.bak"]);
         assert_eq!(scratch.read("a.srt"), "edited");
         assert_eq!(scratch.read("a.srt.bak"), "original");
+    }
+
+    #[test]
+    fn move_to_backup_refuses_a_read_only_subtitle() {
+        let scratch = Scratch::new();
+        let path = scratch.path("readonly.srt");
+        fs::write(&path, b"original").unwrap();
+        let original_permissions = fs::metadata(&path).unwrap().permissions();
+        let mut permissions = original_permissions.clone();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        let result = move_to_backup(&path, b"original");
+        let existing = result.as_ref().ok().unwrap_or(&path);
+        fs::set_permissions(existing, original_permissions).unwrap();
+        let error = result.unwrap_err();
+        assert!(format!("{error:#}").contains("subtitle is read-only"), "{error:#}");
+        assert_eq!(scratch.read("readonly.srt"), "original");
+    }
+
+    #[test]
+    fn preserves_rename_error_when_backup_placeholder_cannot_be_removed() {
+        let scratch = Scratch::new();
+        let placeholder = scratch.path("a.srt.bak");
+        fs::create_dir(&placeholder).unwrap();
+        let error = finish_failed_backup_rename(
+            &placeholder,
+            io::Error::new(io::ErrorKind::PermissionDenied, "original rename failure"),
+        );
+        let chain = format!("{error:#}");
+        assert!(chain.contains("original rename failure"), "{chain}");
+        assert!(chain.contains("a.srt.bak"), "{chain}");
+        assert!(placeholder.is_dir());
     }
 
     #[test]

@@ -94,7 +94,8 @@ fn get_encoding(
     parameter_name: &'static str,
 ) -> Result<Option<&'static Encoding>, InputArgumentsError> {
     match matches.get_one::<String>(parameter_name).map(String::as_str) {
-        None | Some("auto") => Ok(None),
+        None => Ok(None),
+        Some(label) if label.trim().eq_ignore_ascii_case("auto") => Ok(None),
         Some(label) => Encoding::for_label_no_replacement(label.as_bytes())
             .map(Some)
             .ok_or_else(|| {
@@ -990,6 +991,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_auto_encoding_label_in_any_case() {
+        for label in ["auto", "AUTO", "Auto", " auto "] {
+            let flag = format!("--encoding-inc={label}");
+            let matches = command()
+                .try_get_matches_from(["rustcue", "--folder", ".", flag.as_str()])
+                .unwrap();
+            assert!(get_encoding(&matches, "encoding-inc").unwrap().is_none(), "{label}");
+        }
+        let matches = command()
+            .try_get_matches_from(["rustcue", "--folder", ".", "--encoding-inc=klingon"])
+            .unwrap();
+        assert!(get_encoding(&matches, "encoding-inc").is_err());
+    }
 
     #[test]
     fn looks_for_cues_that_would_be_clamped_well_before_zero() {

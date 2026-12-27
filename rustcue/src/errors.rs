@@ -137,7 +137,7 @@ impl fmt::Display for InputSubtitleErrorKind {
                 write!(f, "parsing subtitle file '{}' failed", path.display())
             }
             InputSubtitleErrorKind::RetreivingSubtitleLinesFailed(path) => {
-                write!(f, "retreiving subtitle file '{}' failed", path.display())
+                write!(f, "retrieving subtitle file '{}' failed", path.display())
             }
         }
     }
@@ -209,5 +209,16 @@ impl fmt::Display for TopLevelErrorKind {
             TopLevelErrorKind::FailedToGenerateSubtitleData => write!(f, "failed to generate data for subtitle"),
             TopLevelErrorKind::FailedToInstantiateSubtitleFile => write!(f, "failed to instantiate subtitle file"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_retrieving_subtitle_error_without_typo() {
+        let error = InputSubtitleErrorKind::RetreivingSubtitleLinesFailed(PathBuf::from("movie.srt"));
+        assert_eq!(error.to_string(), "retrieving subtitle file 'movie.srt' failed");
     }
 }
