@@ -60,6 +60,28 @@ fn unpack_optional_clap_number_usize(
     }
 }
 
+/// Reads `--max-offset` in seconds as whole milliseconds. `None` means no limit.
+fn max_offset_ms(matches: &clap::ArgMatches) -> Result<Option<i64>, InputArgumentsError> {
+    let Some(value) = matches.get_one::<String>("max-offset") else {
+        return Ok(None);
+    };
+    let seconds: f64 = f64::from_str(value).map_err(|source| {
+        InputArgumentsErrorKind::ArgumentParseError {
+            argument_name: "max-offset".to_string(),
+            value: value.to_string(),
+        }
+        .with_source(source)
+    })?;
+    if !seconds.is_finite() || seconds < 0. {
+        return Err(InputArgumentsErrorKind::ExpectedNonNegativeNumber {
+            argument_name: "max-offset".to_string(),
+            value: seconds,
+        }
+        .into());
+    }
+    Ok(Some((seconds * 1000.0).round() as i64))
+}
+
 /// Returns `None` for automatic detection.
 fn get_encoding(
     matches: &clap::ArgMatches,
@@ -115,6 +137,9 @@ pub struct Arguments {
     pub json: bool,
     pub dry_run: bool,
     pub timings: bool,
+
+    /// Refuses alignments that move a cue further than this, in milliseconds.
+    pub max_offset_ms: Option<i64>,
 }
 
 pub fn command() -> Command {
@@ -160,6 +185,11 @@ pub fn command() -> Command {
             .help("Positive alignment time step in milliseconds. Larger steps trade precision for speed.")
             .allow_negative_numbers(true)
             .default_value("1"))
+        .arg(Arg::new("max-offset")
+            .long("max-offset")
+            .value_name("SECONDS")
+            .allow_negative_numbers(true)
+            .help("Treat an alignment that would move any cue by more than this many seconds as low confidence: single-file jobs warn, write nothing and exit with code 3; folder mode skips the file"))
         .arg(Arg::new("allow-negative-timestamps")
             .short('n')
             .long("allow-negative-timestamps")
@@ -343,6 +373,7 @@ pub fn parse_args() -> anyhow::Result<(Job, Arguments)> {
         json: matches.get_flag("json"),
         dry_run: matches.get_flag("dry-run"),
         timings: matches.get_flag("timings"),
+        max_offset_ms: max_offset_ms(&matches)?,
     };
     Ok((job, args))
 }
@@ -364,5 +395,23 @@ mod tests {
             .try_get_matches_from(["rustcue", "--folder", ".", "--encoding-inc=klingon"])
             .unwrap();
         assert!(get_encoding(&matches, "encoding-inc").is_err());
+    }
+
+    #[test]
+    fn converts_max_offset_seconds_to_milliseconds() {
+        let with_flag = |flag: &str| {
+            command()
+                .try_get_matches_from(["rustcue", "--folder", ".", format!("--max-offset={flag}").as_str()])
+                .unwrap()
+        };
+        assert_eq!(max_offset_ms(&with_flag("0.5")).unwrap(), Some(500));
+        assert_eq!(max_offset_ms(&with_flag("1.2")).unwrap(), Some(1200));
+        assert_eq!(max_offset_ms(&with_flag("0")).unwrap(), Some(0));
+        assert!(max_offset_ms(&with_flag("-1")).is_err());
+        assert!(max_offset_ms(&with_flag("nan")).is_err());
+        assert!(max_offset_ms(&with_flag("inf")).is_err());
+        assert!(max_offset_ms(&with_flag("soon")).is_err());
+        let without_flag = command().try_get_matches_from(["rustcue", "--folder", "."]).unwrap();
+        assert_eq!(max_offset_ms(&without_flag).unwrap(), None);
     }
 }

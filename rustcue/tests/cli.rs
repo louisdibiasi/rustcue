@@ -732,7 +732,7 @@ fn matches_every_line_when_nothing_else_would_be_left() {
     assert_eq!(fs::read_to_string(&output_path).unwrap(), lyrics(0));
 }
 
-fn sync_folder(folder: &Path, ffmpeg: Option<&Path>) -> Output {
+fn sync_folder(folder: &Path, ffmpeg: Option<&Path>, flags: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rustcue"));
     if let Some(program) = ffmpeg {
         command.env("RUSTCUE_FFMPEG_PATH", program);
@@ -741,6 +741,7 @@ fn sync_folder(folder: &Path, ffmpeg: Option<&Path>) -> Output {
     command
         .arg("--folder")
         .arg(folder)
+        .args(flags)
         .stdin(Stdio::null())
         .output()
         .unwrap()
@@ -755,7 +756,7 @@ fn folder_sync_reports_every_failure_and_leaves_the_files_alone() {
     let subtitles = ["a.en.srt", "b.srt", "other.srt"].map(|name| scratch.file(name, TWO_CUE_REFERENCE));
 
     // rustcue itself stands in for ffmpeg: it can be started, but it cannot read videos
-    let output = sync_folder(&scratch.0, Some(Path::new(env!("CARGO_BIN_EXE_rustcue"))));
+    let output = sync_folder(&scratch.0, Some(Path::new(env!("CARGO_BIN_EXE_rustcue"))), &[]);
 
     let stdout = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
@@ -776,7 +777,7 @@ fn folder_sync_reports_an_ambiguous_pair_without_attempting_it() {
     scratch.file("movie.mkv", "unused");
     scratch.file("movie.mp4", "unused");
     let subtitle = scratch.file("movie.en.srt", TWO_CUE_REFERENCE);
-    let output = sync_folder(&scratch.0, None);
+    let output = sync_folder(&scratch.0, None, &[]);
     let stdout = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}");
     assert!(stdout.contains("fits several videos"), "{stdout}");
@@ -862,7 +863,7 @@ fn missing_late_speech_warns_and_folder_sync_skips_the_file() {
     assert_eq!(result["written"], false);
     assert_eq!(fs::read_to_string(&input).unwrap(), original);
 
-    let run = sync_folder(&scratch.0, None);
+    let run = sync_folder(&scratch.0, None, &[]);
     assert_success(&run);
     let stdout = String::from_utf8_lossy(&run.stderr);
     assert!(stdout.contains("1 skipped"), "{stdout}");
@@ -1004,7 +1005,7 @@ fn folder_sync_fixes_subtitles_and_keeps_the_true_original() {
     assert!(String::from_utf8_lossy(&preview.stderr).contains("1 would sync"));
     assert_eq!(fs::read(&subtitle).unwrap(), late.as_bytes());
     assert!(!scratch.path("show.en.srt.bak").exists());
-    let output = sync_folder(&scratch.0, None);
+    let output = sync_folder(&scratch.0, None, &[]);
     let stdout = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
     assert!(
@@ -1021,7 +1022,7 @@ fn folder_sync_fixes_subtitles_and_keeps_the_true_original() {
     );
     // The aligned file is not touched again, although aligning it once more moves cues slightly.
     fs::remove_file(scratch.path("broken.mkv")).unwrap();
-    let again = sync_folder(&scratch.0, None);
+    let again = sync_folder(&scratch.0, None, &[]);
     let stdout = String::from_utf8_lossy(&again.stderr);
     assert_success(&again);
     assert!(
@@ -1062,6 +1063,125 @@ fn json_result_and_dry_run_are_machine_readable() {
     assert_eq!(value["written"], true);
     assert!(value["split_count"].as_u64().unwrap() > 0);
     assert!(output.exists());
+}
+
+#[test]
+fn max_offset_refuses_alignments_that_move_cues_too_far() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_data/rename-baseline");
+    let scratch = Scratch::new("max-offset");
+    // offset.srt is the reference shifted by +1200 ms.
+    let reference = data.join("reference.srt");
+    let input = data.join("offset.srt");
+    let output = scratch.path("output.srt");
+
+    // A limit above the shift is applied as usual.
+    let run = rustcue(
+        &[&reference, &input, &output],
+        &["--max-offset", "2", "--no-split", "-g"],
+    );
+    assert_success(&run);
+    assert!(output.is_file());
+    fs::remove_file(&output).unwrap();
+
+    // Only more than the limit is refused, so exactly 1.2 s is still applied.
+    let run = rustcue(
+        &[&reference, &input, &output],
+        &["--max-offset", "1.2", "--no-split", "-g"],
+    );
+    assert_success(&run);
+    assert!(output.is_file());
+    fs::remove_file(&output).unwrap();
+
+    // A smaller limit refuses the result with the low-confidence exit code,
+    // even without --dry-run and even without --json.
+    let run = rustcue(
+        &[&reference, &input, &output],
+        &["--max-offset", "1", "--no-split", "-g", "--json"],
+    );
+    assert_eq!(run.status.code(), Some(3));
+    let value: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(value["status"], "low_confidence");
+    assert_eq!(value["confidence"], "low");
+    assert_eq!(value["written"], false);
+    assert!(
+        value["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning.as_str().is_some_and(|w| w.contains("--max-offset"))),
+        "{value}"
+    );
+    assert!(!output.exists());
+
+    let run = rustcue(
+        &[&reference, &input, &output],
+        &["--max-offset", "1", "--no-split", "-g"],
+    );
+    assert_eq!(run.status.code(), Some(3));
+    assert!(!output.exists());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("warn: low confidence alignment"), "{stderr}");
+
+    // A dry run reports the refusal too, without writing.
+    let run = rustcue(
+        &[&reference, &input, &output],
+        &["--max-offset", "1", "--no-split", "-g", "--dry-run", "--json"],
+    );
+    assert_eq!(run.status.code(), Some(3));
+    let value: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(value["dry_run"], true);
+    assert!(!output.exists());
+}
+
+#[test]
+fn rejects_a_max_offset_that_is_not_a_finite_number_of_seconds() {
+    expect_argument_error(
+        "max-offset-negative",
+        "--max-offset=-1",
+        "non-negative number for 'max-offset'",
+    );
+    expect_argument_error(
+        "max-offset-nan",
+        "--max-offset=nan",
+        "non-negative number for 'max-offset'",
+    );
+    expect_argument_error(
+        "max-offset-garbage",
+        "--max-offset=soon",
+        "argument 'max-offset' with value 'soon' could not be parsed",
+    );
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn max_offset_can_skip_a_folder_sync() {
+    let scratch = Scratch::new("max-offset-folder");
+    // FFmpeg probes the generated WAV contents regardless of the video extension.
+    let voice = scratch.path("voice.mkv");
+    fs::write(&voice, wav_with_speech(&[(5, 8), (12, 16), (21, 24)], 30)).unwrap();
+    let expected = [(5000, 7900), (12_000, 15_900), (21_000, 23_900)];
+    let shifted: Vec<_> = expected.iter().map(|&(a, b)| (a + 3300, b + 3300)).collect();
+    let shifted_srt = timed_srt(&shifted);
+    let subtitle = scratch.file("voice.srt", &shifted_srt);
+
+    // The one-second limit refuses the 3.3-second shift: the file is skipped and untouched.
+    let run = sync_folder(&scratch.0, None, &["-g", "--max-offset", "1"]);
+    assert_success(&run);
+    let stdout = String::from_utf8_lossy(&run.stderr);
+    assert!(stdout.contains("1 skipped"), "{stdout}");
+    assert!(
+        stdout.contains("voice.srt") && stdout.contains("low confidence"),
+        "{stdout}"
+    );
+    assert_eq!(fs::read_to_string(subtitle).unwrap(), shifted_srt);
+    assert!(!scratch.path("voice.srt.bak").exists());
+
+    // A larger limit applies the same alignment.
+    let run = sync_folder(&scratch.0, None, &["-g", "--max-offset", "10"]);
+    assert_success(&run);
+    let stdout = String::from_utf8_lossy(&run.stderr);
+    assert!(stdout.contains("1 synced"), "{stdout}");
+    assert!(scratch.path("voice.srt.bak").exists());
 }
 
 #[test]

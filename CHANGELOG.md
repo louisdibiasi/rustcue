@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `--max-offset <seconds>`: an alignment that would move any cue by more than this is treated as low confidence. Single-file jobs warn, write nothing and exit with code 3; folder mode skips the file.
+
 ## 0.2.0
 
 - Speed up audio sample processing, framerate guessing and alignment, and process separate videos concurrently in folder mode.

@@ -146,7 +146,10 @@ fn main() {
         }
         Err(error) => {
             if let Some(low) = error.downcast_ref::<LowConfidence>() {
-                println!("{}", low.0);
+                // Only a JSON job prints the result; other modes already warned on stderr.
+                if json_mode {
+                    println!("{}", low.0);
+                }
                 std::process::exit(3)
             }
             let code = if error

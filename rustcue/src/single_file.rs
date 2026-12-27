@@ -166,7 +166,10 @@ pub fn sync_file(
     synchronized.warnings.extend(input_encoding);
     synchronized.warnings.extend(reference_encoding);
     let write_start = Instant::now();
-    let written = !args.dry_run && !(args.json && synchronized.review.is_some());
+    // A --max-offset violation is never applied, even without --json, and takes the
+    // low-confidence exit path like the JSON case below.
+    let blocked = synchronized.max_offset_exceeded;
+    let written = !args.dry_run && !blocked && !(args.json && synchronized.review.is_some());
     let result = json_result(&synchronized, args, output_file_path, written);
     if written {
         write_data_to_file(output_file_path, synchronized.data)?;
@@ -191,7 +194,7 @@ pub fn sync_file(
             fmt(total_start.elapsed()),
         );
     }
-    if synchronized.review.is_some() && args.json {
+    if (synchronized.review.is_some() && args.json) || blocked {
         return Err(LowConfidence(result).into());
     }
     Ok(args.json.then_some(result))
@@ -211,6 +214,8 @@ pub struct Synchronized {
     /// Whether the correction is too small to matter.
     pub was_in_sync: bool,
     pub review: Option<&'static str>,
+    /// Whether the alignment moved a cue further than `--max-offset` allows.
+    pub max_offset_exceeded: bool,
     pub fps_scale: f64,
     pub offsets_ms: Vec<i64>,
     pub split_count: usize,
@@ -547,14 +552,6 @@ pub fn synchronize(
         }
         sync_timings.align_retry = retry_start.elapsed();
     }
-    let review = alignment_review(&ref_aligner_timespans, final_input, &alg_deltas, args.interval)
-        .or_else(|| reorders_cues(&alg_deltas).then_some("timing jumps put cues out of order"));
-    if let Some(reason) = review {
-        eprintln!(
-            "warn: low confidence alignment for '{}': {reason}. Check the result. Try a correctly timed subtitle reference, or use --no-split -g if only a constant delay is expected.",
-            incorrect_file_path.display(),
-        );
-    }
     if args.guess_fps_ratio {
         logln!(
             "info: 'reference file FPS/input file FPS' ratio is {}",
@@ -566,6 +563,22 @@ pub fn synchronize(
     let offsets_ms: Vec<i64> = alg_deltas.iter().map(|delta| delta.as_i64() * args.interval).collect();
     let split_count = offsets_ms.windows(2).filter(|pair| pair[0] != pair[1]).count();
     let deltas = alg_deltas_to_timing_deltas(&alg_deltas, args.interval);
+    let max_offset_exceeded = args.max_offset_ms.is_some_and(|limit| {
+        offsets_ms
+            .iter()
+            .map(|offset_ms| offset_ms.unsigned_abs())
+            .max()
+            .is_some_and(|offset_ms| offset_ms > limit as u64)
+    });
+    let review = alignment_review(&ref_aligner_timespans, final_input, &alg_deltas, args.interval)
+        .or_else(|| reorders_cues(&alg_deltas).then_some("timing jumps put cues out of order"))
+        .or_else(|| max_offset_exceeded.then_some("the alignment would move a cue by more than --max-offset seconds"));
+    if let Some(reason) = review {
+        eprintln!(
+            "warn: low confidence alignment for '{}': {reason}. Check the result. Try a correctly timed subtitle reference, or use --no-split -g if only a constant delay is expected.",
+            incorrect_file_path.display(),
+        );
+    }
 
     // group subtitles lines which have the same offset
     let shift_groups: Vec<(AlgTimeDelta, Vec<TimeSpan>)> = get_subtitle_delta_groups(
@@ -662,6 +675,7 @@ pub fn synchronize(
         data,
         was_in_sync,
         review,
+        max_offset_exceeded,
         fps_scale: fps_scaling_factor,
         offsets_ms,
         split_count,
