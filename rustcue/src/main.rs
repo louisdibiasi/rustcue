@@ -315,10 +315,6 @@ fn parse_args() -> Result<(Job, Arguments), InputArgumentsError> {
 }
 
 fn prepare_reference_file(path: &Path, args: &Arguments) -> anyhow::Result<InputFileHandler> {
-    if !is_subtitle_path(path) {
-        video_decoder::check_tools()?;
-    }
-
     let mut ref_file = InputFileHandler::open(
         path,
         args.audio_index,
@@ -328,7 +324,15 @@ fn prepare_reference_file(path: &Path, args: &Arguments) -> anyhow::Result<Input
             500,
             Some(format!("extracting audio from reference file '{}'...", path.display())),
         ),
-    )?;
+    )
+    .map_err(|error| {
+        // Checked only now, because starting both tools takes longer than reading a short file.
+        let missing_tools = (!is_subtitle_path(path)).then(video_decoder::check_tools);
+        match missing_tools {
+            Some(Err(missing)) => missing.into(),
+            _ => anyhow::Error::from(error),
+        }
+    })?;
 
     if let InputFileHandler::Subtitle(subtitles) = &ref_file {
         warn_about_guessed_encoding(path, subtitles, "encoding-ref");

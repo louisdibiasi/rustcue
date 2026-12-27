@@ -193,8 +193,7 @@ pub struct MissingToolsError {
     missing: String,
 }
 
-/// Checks that ffmpeg and ffprobe can be started, so that a missing one is reported before any
-/// work is done.
+/// Checks that ffmpeg and ffprobe can be started, to explain why a file could not be read.
 pub fn check_tools() -> Result<(), MissingToolsError> {
     let missing: Vec<String> = [("ffmpeg", ffmpeg_path()), ("ffprobe", ffprobe_path())]
         .into_iter()
