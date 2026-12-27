@@ -492,49 +492,92 @@ impl InputFileHandler {
 }
 
 pub fn guess_fps_ratio(
-    ref_spans: &[rustcue_core::TimeSpan],
-    in_spans: &[rustcue_core::TimeSpan],
+    ref_spans: &[AlgTimeSpan],
+    in_spans: &[AlgTimeSpan],
     ratios: &[f64],
+    interval: i64,
     mut progress_handler: impl rustcue_core::ProgressHandler,
-) -> (Option<usize>, rustcue_core::TimeDelta) {
-    progress_handler.init(ratios.len() as i64);
-    let (delta, score) = rustcue_core::align_nosplit(
-        ref_spans,
-        in_spans,
-        rustcue_core::overlap_scoring,
-        rustcue_core::NoProgressHandler,
-    );
-    progress_handler.inc();
-
-    //let desc = ["25/24", "25/23.976", "24/25", "24/23.976", "23.976/25", "23.976/24"];
-    //println!("score 1: {}", score);
-
-    let (mut opt_idx, mut opt_delta, mut opt_score) = (None, delta, score);
-
-    for (scale_factor_idx, scaling_factor) in ratios.iter().cloned().enumerate() {
-        let stretched_in_spans: Vec<rustcue_core::TimeSpan> =
-            in_spans.iter().map(|ts| ts.scaled(scaling_factor)).collect();
-
-        let (delta, score) = rustcue_core::align_nosplit(
-            ref_spans,
-            &stretched_in_spans,
+) -> (Option<usize>, AlgTimeDelta) {
+    let overlap = |reference: &[AlgTimeSpan], input: &[AlgTimeSpan]| {
+        rustcue_core::align_nosplit(
+            reference,
+            input,
             rustcue_core::overlap_scoring,
             rustcue_core::NoProgressHandler,
-        );
-        progress_handler.inc();
+        )
+    };
+    let count = ref_spans.len().min(in_spans.len());
+    let score_for = |ticks| {
+        let duration = AlgTimeDelta::from_i64(ticks);
+        rustcue_core::overlap_scoring(duration, duration) * count as f64
+    };
 
-        //println!("score {}: {}", desc[scale_factor_idx], score);
-
-        if score > opt_score {
-            opt_score = score;
-            opt_idx = Some(scale_factor_idx);
-            opt_delta = delta;
+    progress_handler.init(ratios.len() as i64 + 1);
+    let (delta, score) = overlap(ref_spans, in_spans);
+    progress_handler.inc();
+    let mut scores = Vec::with_capacity(ratios.len());
+    let (mut best_ratio, mut best_delta, mut best_score) = (None, delta, score);
+    for (i, &ratio) in ratios.iter().enumerate() {
+        let stretched: Vec<_> = in_spans.iter().map(|ts| ts.scaled(ratio)).collect();
+        let (shift, candidate) = overlap(ref_spans, &stretched);
+        scores.push((shift, candidate));
+        if candidate > best_score {
+            (best_ratio, best_delta, best_score) = (Some(i), shift, candidate);
         }
+        progress_handler.inc();
     }
-
     progress_handler.finish();
 
-    (opt_idx, opt_delta)
+    // A stretch can add overlap just by lengthening cues. Allow for that and for rounding.
+    let margin = (best_score * 0.005).max(score_for(1));
+    let full_cue_win = best_score - score > margin;
+    let mut selected = if full_cue_win {
+        (best_ratio, best_delta)
+    } else {
+        (None, delta)
+    };
+
+    // Full cues can fit within longer speech spans at several different rates. Compare their
+    // starts in fixed-length windows so scaling alone cannot increase the overlap.
+    if count < 3 || interval > 10 {
+        return selected;
+    }
+    let width = 80 / interval;
+    let min_win = score_for((10 + interval - 1) / interval);
+    let min_overlap = best_score - margin.max(min_win);
+    let candidates = scores
+        .iter()
+        .enumerate()
+        .filter(|&(_, &(_, candidate))| candidate >= min_overlap);
+    if candidates.clone().count() <= usize::from(full_cue_win) {
+        return selected;
+    }
+
+    let ceiling = score_for(width);
+    let starts = |spans: &[AlgTimeSpan], ratio: f64| -> Vec<_> {
+        spans
+            .iter()
+            .map(|span| {
+                let start = span.scaled(ratio).start;
+                AlgTimeSpan::new(start, start + AlgTimeDelta::from_i64(width))
+            })
+            .collect()
+    };
+    let ref_starts = starts(ref_spans, 1.);
+    let start_score = |ratio| overlap(&ref_starts, &starts(in_spans, ratio)).1;
+    let baseline_ratio = selected.0.map_or(1., |i| ratios[i]);
+    let mut best = start_score(baseline_ratio) + min_win;
+    for (i, &(shift, _)) in candidates {
+        if best >= ceiling {
+            break;
+        }
+        let candidate = start_score(ratios[i]);
+        if candidate > best && candidate >= ceiling - min_win {
+            best = candidate;
+            selected = (Some(i), shift);
+        }
+    }
+    selected
 }
 
 pub fn print_error_chain(error: anyhow::Error) {

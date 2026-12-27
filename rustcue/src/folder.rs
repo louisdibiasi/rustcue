@@ -28,9 +28,8 @@ albanian arabic basque bengali bosnian bulgarian catalan chinese croatian czech 
 /// Other words that subtitle files carry next to or instead of the language.
 const SUBTITLE_KINDS: &str = "cc commentary default forced foreign full hi sdh signs songs";
 
-/// Changes up to this size are not worth a new file. Aligning an aligned file again moves its cues by
-/// up to about 160 ms, without making them more accurate.
-const ALIGNMENT_NOISE_MS: i64 = 200;
+/// Aligning generated speech twice still moved cues by up to 102 ms on the second pass.
+pub const ALIGNMENT_NOISE_MS: i64 = 110;
 
 /// A video and the subtitle files that belong to it.
 #[derive(Debug, PartialEq, Eq)]
@@ -470,9 +469,9 @@ mod tests {
         let before = [span(1000, 2000), span(5000, 6000)];
 
         assert!(is_already_in_sync(&before, &before));
-        assert!(is_already_in_sync(&before, &[span(1200, 2200), span(4800, 5800)]));
-        assert!(!is_already_in_sync(&before, &[span(1000, 2000), span(5201, 6201)]));
-        assert!(!is_already_in_sync(&before, &[span(1000, 2000), span(5000, 5799)]));
+        assert!(is_already_in_sync(&before, &[span(1110, 2110), span(4890, 5890)]));
+        assert!(!is_already_in_sync(&before, &[span(1000, 2000), span(5111, 6111)]));
+        assert!(!is_already_in_sync(&before, &[span(1000, 2000), span(5000, 5889)]));
     }
 
     /// A scratch directory that is removed when the test ends.

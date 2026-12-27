@@ -50,37 +50,182 @@ fn assert_success(output: &Output) {
 }
 
 #[test]
-fn output_matches_the_rename_baseline() {
+fn offset_and_scene_splits_keep_the_correct_cue_timings() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_data/rename-baseline");
     let scratch = Scratch::new("baseline");
+    let reference_path = data.join("reference.srt");
+    let reference = rustcue::SubtitleFileHandler::open_sub_file(&reference_path, None, 30.).unwrap();
 
-    let cases: [(&str, &str, &[&str]); 3] = [
-        ("offset", "offset", &["--no-split"]),
-        ("split", "split", &[]),
-        ("split", "split.no-split", &["--no-split"]),
-    ];
+    let cases: [(&str, &[&str]); 3] = [("offset", &["--no-split"]), ("split", &[]), ("split", &["--no-split"])];
 
-    for (input, expected, flags) in cases {
-        let output_path = scratch.path(&format!("{expected}.srt"));
+    for (input, flags) in cases {
+        let output_path = scratch.path("output.srt");
         let output = rustcue(
-            &[
-                &data.join("reference.srt"),
-                &data.join(format!("{input}.srt")),
-                &output_path,
-            ],
+            &[&reference_path, &data.join(format!("{input}.srt")), &output_path],
             flags,
         );
-
         assert_success(&output);
-        assert_eq!(
-            fs::read(&output_path).unwrap(),
-            fs::read(data.join(format!("{expected}.before.srt"))).unwrap(),
-            "{expected} differs from the baseline"
-        );
+        if input == "offset" {
+            assert_eq!(
+                fs::read(&output_path).unwrap(),
+                fs::read(data.join("offset.before.srt")).unwrap()
+            );
+            continue;
+        }
+
+        // The legacy split snapshots include an erroneous rate change. With only one shift,
+        // the second scene stays 6 seconds early. With splits enabled, both scenes align.
+        let expected: Vec<_> = reference
+            .timespans()
+            .iter()
+            .enumerate()
+            .map(|(i, span)| {
+                let shift = if !flags.is_empty() && i >= 6 { -6000 } else { 0 };
+                (span.start.msecs() + shift, span.end.msecs() + shift)
+            })
+            .collect();
+        assert_eq!(worst_cue_error(&output_path, &expected), 0);
     }
 }
 
 const TWO_CUE_REFERENCE: &str = "1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:00:03,000 --> 00:00:04,000\nB\n\n";
+
+fn timed_srt(cues: &[(i64, i64)]) -> String {
+    let timestamp = |ms: i64| {
+        format!(
+            "{:02}:{:02}:{:02},{:03}",
+            ms / 3_600_000,
+            ms / 60_000 % 60,
+            ms / 1000 % 60,
+            ms % 1000
+        )
+    };
+    cues.iter()
+        .enumerate()
+        .map(|(i, &(start, end))| format!("{}\n{} --> {}\nDialogue\n\n", i + 1, timestamp(start), timestamp(end)))
+        .collect()
+}
+
+fn worst_cue_error(output: &Path, expected: &[(i64, i64)]) -> i64 {
+    let subtitle = rustcue::SubtitleFileHandler::open_sub_file(output, None, 30.).unwrap();
+    assert_eq!(subtitle.timespans().len(), expected.len());
+    subtitle
+        .timespans()
+        .iter()
+        .zip(expected)
+        .map(|(actual, &(start, end))| {
+            (actual.start.msecs() - start)
+                .abs()
+                .max((actual.end.msecs() - end).abs())
+        })
+        .max()
+        .unwrap()
+}
+
+#[test]
+fn framerate_guess_needs_a_clear_overlap_gain() {
+    let scratch = Scratch::new("framerate");
+    let output_path = scratch.path("output.srt");
+    let mut failures = Vec::new();
+    for (length, count, spacing) in [("short", 18, 18_000), ("hour", 180, 20_600)] {
+        for seed in [3, 11] {
+            let mut state = seed;
+            let mut next = |limit| {
+                state = (state * 48_271) % 2_147_483_647_i64;
+                state % limit
+            };
+            let expected: Vec<_> = (0..count)
+                .map(|i| {
+                    let start = 5000 + i * spacing + next(spacing - 4000);
+                    (start, start + 450 + next(2350))
+                })
+                .collect();
+            for (name, ratio) in [
+                ("matched", 1.),
+                ("25/24", 25. / 24.),
+                ("24/25", 24. / 25.),
+                ("25/23.976", 25. / 23.976),
+                ("23.976/25", 23.976 / 25.),
+                ("24/23.976", 24. / 23.976),
+                ("23.976/24", 23.976 / 24.),
+            ] {
+                // Different subtitle authors can start earlier or leave dialogue on screen longer.
+                // This reference pads one edge, with different padding across the timeline.
+                let reference: Vec<_> = expected
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(start, end))| {
+                        let padding = if name == "matched" { 350 + next(250) } else { next(30) };
+                        if i < count as usize / 2 {
+                            (start - padding, end)
+                        } else {
+                            (start, end + padding)
+                        }
+                    })
+                    .collect();
+                let input: Vec<_> = expected
+                    .iter()
+                    .map(|&(start, end)| {
+                        let timestamp = |ms| (ms as f64 / ratio).round() as i64 + 1337;
+                        (timestamp(start), timestamp(end))
+                    })
+                    .collect();
+                let reference = scratch.file("reference.srt", &timed_srt(&reference));
+                let input = scratch.file("input.srt", &timed_srt(&input));
+                let output = rustcue(&[&reference, &input, &output_path], &[]);
+                assert_success(&output);
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let guessed = stdout.lines().find_map(|line| line.split_once("ratio is ")).unwrap().1;
+                let error = worst_cue_error(&output_path, &expected);
+                println!("{length} {seed} {name}: {error} ms ({guessed})");
+                let expected_ratio = if name == "matched" { "1" } else { name };
+                if guessed != expected_ratio || error > 35 {
+                    failures.push(format!("{length} {seed} {name}: guessed {guessed}, {error} ms error"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn precise_cue_starts_can_show_a_small_rate_change_when_durations_differ() {
+    let scratch = Scratch::new("framerate-starts");
+    let cues = [
+        (5167, 6129),
+        (19123, 21144),
+        (35603, 36303),
+        (53115, 56047),
+        (76082, 77823),
+        (99526, 101078),
+    ];
+    let padded: Vec<_> = cues.iter().map(|&(start, end)| (start, end + 170)).collect();
+    let reference = scratch.file("reference.srt", &timed_srt(&padded));
+    let output_path = scratch.path("output.srt");
+    for (name, ratio) in [("1", 1.), ("24/23.976", 24. / 23.976), ("23.976/24", 23.976 / 24.)] {
+        let input: Vec<_> = cues
+            .iter()
+            .map(|&(start, end)| {
+                let timestamp = |ms| (ms as f64 / ratio).round() as i64 + 1337;
+                (timestamp(start), timestamp(end))
+            })
+            .collect();
+        let input = scratch.file("input.srt", &timed_srt(&input));
+        let output = rustcue(&[&reference, &input, &output_path], &[]);
+        assert_success(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.lines().any(|line| line.ends_with(&format!("ratio is {name}"))),
+            "{stdout}"
+        );
+        let corrected = rustcue::SubtitleFileHandler::open_sub_file(&output_path, None, 30.).unwrap();
+        let spans = corrected.timespans();
+        // The padded reference leaves several possible offsets. The first and last cues should
+        // still be the right distance apart after any offset shared by the whole file.
+        let duration = spans.last().unwrap().end.msecs() - spans[0].start.msecs();
+        assert!((duration - (cues.last().unwrap().1 - cues[0].0)).abs() <= 2);
+    }
+}
 
 #[test]
 fn keeps_a_lone_accented_letter_in_a_utf8_file() {

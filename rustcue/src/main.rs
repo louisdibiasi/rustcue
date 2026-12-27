@@ -158,7 +158,7 @@ fn command() -> Command {
             .value_name("folder")
             .value_parser(value_parser!(PathBuf))
             .conflicts_with_all(["reference-file", "incorrect-sub-file", "output-file-path"])
-            .help("Fixes all subtitles in a folder (not in its subfolders). A subtitle is compared with the video of the same name; a language may follow the name, as in movie.en.srt. The previous version of every changed file is kept as movie.en.srt.bak. A file whose lines are all within 200 ms of the right time is left alone"))
+            .help(format!("Fixes all subtitles in a folder (not in its subfolders). A subtitle is compared with the video of the same name; a language may follow the name, as in movie.en.srt. The previous version of every changed file is kept as movie.en.srt.bak. A file is left alone if every cue start and end would move by at most {} ms", folder::ALIGNMENT_NOISE_MS)))
         .arg(Arg::new("split-penalty")
             .short('p')
             .long("split-penalty")
@@ -551,6 +551,7 @@ fn synchronize(
             &ref_aligner_timespans,
             &inc_aligner_timespans,
             &ratios,
+            args.interval,
             ProgressInfo::new(1, Some("Guessing framerate ratio...".to_string())),
         );
 

@@ -52,7 +52,7 @@ Each subtitle is matched with the video of the same name. A language may follow 
 
 The subtitle is replaced, and the old version is kept next to it as `Show.S01E01.en.srt.bak`. Backups are never overwritten. If another program saves the subtitle at the same moment, rustcue keeps that version and reports the file as failed.
 
-A file is left alone if every line is already within 200 ms of where rustcue would put it. To apply a smaller correction, fix that file on its own.
+A file is left alone if every cue start and end would move by at most 110 ms. In tests with generated speech, a second pass still moved cues by up to 102 ms before this skip was applied. To apply a smaller correction, fix that file on its own.
 
 ## Options
 
@@ -76,20 +76,22 @@ A file is left alone if every line is already within 200 ms of where rustcue wou
 ## Limits
 
 - **Lines that end up far away.** If rustcue hears no speech in part of a video, for example under loud music, it can move the lines there by a minute or more. If the whole file is off by the same amount, use `--no-split`. In a test with made-up timings and no detected speech in the second scene, the worst line was 92 seconds off by default and exactly right with `--no-split`.
-- **Short files.** With only a few lines, rustcue can see a small framerate difference that is not there and stretch the file by 0.1%. If the framerate is right, use `-g`.
+- **Framerate guessing.** Rustcue keeps the original rate unless changing it gives a clear gain in overlap or brings consistently timed cue starts into closer agreement. Use `-g` to turn off guessing.
 - **Brackets.** Lines that are entirely in brackets are taken as sound descriptions and not used for matching, unless more than three follow each other. If your file puts spoken lines in brackets and the result is wrong, use `--match-all-lines`.
 - **Encodings.** Older subtitle files do not say which encoding they use, so rustcue has to guess, and it warns you when it does. If letters come out wrong, use `--encoding-inc`.
 
 ## Measurements
 
-All of these come from generated audio with speech-like sounds, not from real films. Expect real films to be harder.
+These tests use synthetic subtitles and generated speech. The error is the largest difference from the expected cue start or end. The mismatch cases cover 25/24, 25/23.976 and 24/23.976 in both directions.
 
-| Generated audio | Average error | Worst line |
+| Timing case | Subtitle reference | Generated audio reference |
 |---|---:|---:|
-| 36 short files, 12 to 60 lines | 36 ms | 229 ms |
-| 6 long files, 900 to 1100 lines | under 1 ms | 1 ms |
+| Short, matched rate | 0 ms | 95 ms |
+| Short, mismatched rate | 22 ms | 96 ms |
+| Hour-long, matched rate | 0 ms | 101 ms |
+| Hour-long, mismatched rate | 2 ms | 102 ms |
 
-On two generated WAV files with 28 lines each, rustcue took 126 and 123 ms and alass 2.0.0 took 150 ms for both (median of 15 runs on one Windows PC). The results were identical. rustcue itself used about 15 MB of memory and alass about 213 MB, not counting FFmpeg.
+In an earlier benchmark on two generated WAV files with 28 lines each, rustcue took 126 and 123 ms and alass 2.0.0 took 150 ms for both (median of 15 runs on one Windows PC). rustcue itself used about 15 MB of memory and alass about 213 MB, excluding FFmpeg.
 
 ## License
 
