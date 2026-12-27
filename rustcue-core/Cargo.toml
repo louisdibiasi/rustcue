@@ -1,6 +1,6 @@
 [package]
 name = "rustcue-core"
-version = "0.1.1"
+version = "0.2.0"
 authors = ["kaegi"]
 description = "Automatic language-agnostic subtitle synchronization library"
 repository = "https://github.com/louisdibiasi/rustcue"

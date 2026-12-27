@@ -57,6 +57,8 @@ pub enum Outcome {
     Synced { backup: PathBuf },
     /// The subtitle file already had the right timing and was not touched.
     Unchanged,
+    /// A dry run would replace the subtitle.
+    WouldSync,
     /// The proposed timing needs review. The file was not touched.
     NeedsReview(&'static str),
     /// The subtitle file was not touched.
@@ -213,6 +215,16 @@ pub fn sync_all<Reference>(
     mut open_reference: impl FnMut(&Path) -> anyhow::Result<Reference>,
     mut synchronize: impl FnMut(&Path, &Reference, &Path, &[u8]) -> anyhow::Result<Correction>,
 ) -> Vec<(PathBuf, Outcome)> {
+    sync_all_with_dry_run(plan, false, &mut open_reference, &mut synchronize)
+}
+
+/// As `sync_all`, but a dry run never writes subtitle or backup files.
+pub fn sync_all_with_dry_run<Reference>(
+    plan: &Plan,
+    dry_run: bool,
+    mut open_reference: impl FnMut(&Path) -> anyhow::Result<Reference>,
+    mut synchronize: impl FnMut(&Path, &Reference, &Path, &[u8]) -> anyhow::Result<Correction>,
+) -> Vec<(PathBuf, Outcome)> {
     let mut outcomes = Vec::new();
     for Pair { video, subtitles } in &plan.pairs {
         let reference = without_panic(|| open_reference(video)).map_err(|error| format!("{error:#}"));
@@ -222,6 +234,11 @@ pub fn sync_all<Reference>(
                 Ok(reference) => (|| {
                     let original = read_file_to_bytes(subtitle)?;
                     match without_panic(|| synchronize(video, reference, subtitle, &original))? {
+                        Correction::Apply(data) if dry_run => Ok(if data == original {
+                            Outcome::Unchanged
+                        } else {
+                            Outcome::WouldSync
+                        }),
                         Correction::Apply(data) => Ok(match replace_keeping_backup(subtitle, &original, &data)? {
                             Some(backup) => Outcome::Synced { backup },
                             None => Outcome::Unchanged,

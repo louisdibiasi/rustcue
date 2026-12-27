@@ -23,6 +23,8 @@ The arguments are the reference, the subtitle to fix, and the output file. rustc
 
 If rustcue warns about low confidence, check the output. Try a correctly timed subtitle reference, or use `--no-split -g` when only a constant delay is expected. Use `--index` to select a different audio stream. See `rustcue --help` for all options.
 
+For scripts and Rust applications, see [integration options and exit codes](docs/integrations.md).
+
 ## Fix a folder
 
 ```sh

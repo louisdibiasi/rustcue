@@ -1,0 +1,27 @@
+# Integrations
+
+rustcue accepts a reference, an input subtitle and an output path as separate arguments. Audio/video references need FFmpeg and FFprobe; subtitle references do not. Paths and tools must be accessible to the calling process.
+
+These commands were exercised with the repository's `test_data/rename-baseline` fixtures from the workspace root:
+
+```text
+rustcue test_data/rename-baseline/reference.srt test_data/rename-baseline/offset.srt output.srt --json --dry-run --no-split -g
+```
+
+Use `--dry-run` to calculate without writing. It also works with `--folder`, reporting files that would change without creating backups. Preview cannot guarantee later writes will succeed. `--json` supports single-file jobs only, and cannot be combined with `--folder` or the `_` debug extraction mode. Normal operation and progress go to stderr; stdout contains one JSON object with `--json` (help and version are exceptions). A process killed or failing before startup may produce no JSON.
+
+## JSON schema 1
+
+`schema_version` is the integer 1. A successful calculation has `status` `done` or `low_confidence`, `dry_run`, `written`, `output_path`, `backup_path` (always null for single-file jobs), `fps_scale`, `offsets_ms`, `split_count`, `confidence` (`low` or `not_flagged`), and `warnings` (strings). Offsets are the algorithm's per-cue offsets in input cue order, in milliseconds, applied after FPS scaling and before any zero clamping. `split_count` counts changes between successive cue offsets. A non-flagged result is not a guarantee of accuracy. Paths are converted to Unicode with replacement for invalid sequences.
+
+With JSON, a low-confidence result is not written even without `--dry-run`. Without JSON, legacy single-file behavior still writes it with a warning. A normal single-file write can replace an existing output and does not create a backup; folder mode retains its existing backup behavior. Warnings describe low confidence, guessed encoding, negative timing and IDX restrictions; diagnostic details remain on stderr.
+
+A handled error contains `schema_version`, `status: "error"`, `exit_code`, and `error`. Codes: 0 completed; 1 other input, processing or write failure; 2 command-line syntax error (also no arguments); 3 low confidence in JSON mode; 4 missing or unstartable FFmpeg/FFprobe for a single-file media reference. Folder jobs retain code 1 for failures, including missing tools, and 0 for skipped low-confidence files. Code 4 changes the former single-file missing-tools code 1. Human progress moved from stdout to stderr. Clap help/version exit 0. Check the process code even if JSON cannot be parsed.
+
+## Calling from a media server
+
+Bazarr documents separate `{{episode}}` and `{{subtitles}}` arguments and captures command output. ffsubsync documents separate paths, stderr diagnostics, and process-style results. This informed the CLI contract, but **Bazarr itself has not been tested with rustcue**. Run it where the service can access the binary, media, subtitle and FFmpeg; validate paths and backup policy before integrating. Sources: [Bazarr settings](https://wiki.bazarr.media/Additional-Configuration/Settings/Subtitles/), [ffsubsync CLI](https://subsync.readthedocs.io/en/latest/cli.html), [ffsubsync library](https://ffsubsync.readthedocs.io/en/latest/library.html).
+
+## Rust library
+
+The workspace example `cargo run --locked --offline -p rustcue-core --example offset` uses `align_nosplit` on millisecond spans and prints a -2000 ms offset. See `rustcue-core/examples/offset.rs`. Core only aligns timing spans: callers supply parsed data and handle encoding, confidence, output and media decoding themselves. The API has not been independently reviewed for stability and its name/ownership on crates.io has not been verified; it is not ready to publish without those checks. Nothing was published.

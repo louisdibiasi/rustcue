@@ -29,6 +29,11 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::result::Result;
 use std::str::FromStr;
+macro_rules! logln {
+    ($($arg:tt)*) => {
+        eprintln!($($arg)*);
+    };
+}
 
 use subparse::timetypes::*;
 use subparse::{SubtitleFileInterface, SubtitleFormat};
@@ -140,6 +145,8 @@ struct Arguments {
     speed_optimization: Option<f64>,
 
     audio_index: Option<usize>,
+    json: bool,
+    dry_run: bool,
 }
 
 fn command() -> Command {
@@ -165,6 +172,10 @@ fn command() -> Command {
             .value_parser(value_parser!(PathBuf))
             .conflicts_with_all(["reference-file", "incorrect-sub-file", "output-file-path"])
             .help(format!("Fixes all subtitles in a folder (not in its subfolders). A subtitle is compared with the video of the same name; a language may follow the name, as in movie.en.srt. The previous version of every changed file is kept as movie.en.srt.bak. A file is left alone if every cue start and end would move by at most {} ms", folder::ALIGNMENT_NOISE_MS)))
+        .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).conflicts_with("folder")
+            .help("Emit a versioned JSON result for a single file"))
+        .arg(Arg::new("dry-run").long("dry-run").action(ArgAction::SetTrue)
+            .help("Calculate corrections without writing files"))
         .arg(Arg::new("split-penalty")
             .short('p')
             .long("split-penalty")
@@ -259,8 +270,19 @@ fn print_usage() {
     println!("{}", command().render_help());
 }
 
-fn parse_args() -> Result<(Job, Arguments), InputArgumentsError> {
-    let matches = command().get_matches();
+fn parse_args() -> anyhow::Result<(Job, Arguments)> {
+    let matches = match command().try_get_matches() {
+        Ok(matches) => matches,
+        Err(error)
+            if matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) =>
+        {
+            error.exit()
+        }
+        Err(error) => return Err(error.into()),
+    };
 
     let job = match matches.get_one::<PathBuf>("folder") {
         Some(folder) => Job::Folder(folder.clone()),
@@ -342,6 +364,8 @@ fn parse_args() -> Result<(Job, Arguments), InputArgumentsError> {
             Some(speed_optimization)
         },
         audio_index: unpack_optional_clap_number_usize(&matches, "index")?,
+        json: matches.get_flag("json"),
+        dry_run: matches.get_flag("dry-run"),
     };
     Ok((job, args))
 }
@@ -393,17 +417,17 @@ fn prepare_reference_file(path: &Path, args: &Arguments) -> anyhow::Result<Input
 /// A wrong guess often goes unnoticed, because most encodings accept any text.
 fn warn_about_guessed_encoding(path: &Path, subtitles: &SubtitleFileHandler, parameter_name: &str) {
     if let Some(encoding) = subtitles.guessed_encoding() {
-        println!(
+        logln!(
             "warn: guessed that the encoding of '{}' is {encoding}; if letters are wrong in the output, pass the right one, for example '--{parameter_name} windows-1251'",
             path.display()
         );
-        println!();
+        logln!();
     }
 }
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////
 
-fn run() -> anyhow::Result<()> {
+fn run() -> anyhow::Result<Option<serde_json::Value>> {
     let (job, args) = parse_args()?;
     match job {
         Job::SingleFile {
@@ -411,21 +435,22 @@ fn run() -> anyhow::Result<()> {
             incorrect,
             output,
         } => sync_file(&reference, &incorrect, &output, &args),
-        Job::Folder(folder) => sync_folder(&folder, &args),
+        Job::Folder(folder) => sync_folder(&folder, &args).map(|()| None),
     }
 }
 
 fn sync_folder(folder: &Path, args: &Arguments) -> anyhow::Result<()> {
     let plan = folder::plan(&folder::list_files(folder)?);
 
-    let outcomes = folder::sync_all(
+    let outcomes = folder::sync_all_with_dry_run(
         &plan,
+        args.dry_run,
         |video| {
-            println!();
+            logln!();
             prepare_reference_file(video, args)
         },
         |video, reference, subtitle, original| {
-            println!();
+            logln!();
             let inc_file =
                 SubtitleFileHandler::parse_sub_file(subtitle, original, args.encoding_inc, args.sub_fps_inc)?;
             warn_about_guessed_encoding(subtitle, &inc_file, "encoding-inc");
@@ -440,36 +465,44 @@ fn sync_folder(folder: &Path, args: &Arguments) -> anyhow::Result<()> {
         },
     );
 
-    println!();
-    println!("Results:");
+    logln!();
+    logln!("Results:");
     let (mut synced, mut unchanged, mut failed) = (0, 0, 0);
     let mut skipped_count = plan.skipped.len();
     for (subtitle, outcome) in &outcomes {
         match outcome {
             Outcome::Synced { backup } => {
                 synced += 1;
-                println!("  synced    {} (backup: {})", subtitle.display(), backup.display());
+                logln!("  synced    {} (backup: {})", subtitle.display(), backup.display());
+            }
+            Outcome::WouldSync => {
+                synced += 1;
+                logln!("  would sync {}", subtitle.display());
             }
             Outcome::Unchanged => {
                 unchanged += 1;
-                println!("  unchanged {}", subtitle.display());
+                logln!("  unchanged {}", subtitle.display());
             }
             Outcome::NeedsReview(reason) => {
                 skipped_count += 1;
-                println!("  skipped   {}: low confidence ({reason})", subtitle.display());
+                logln!("  skipped   {}: low confidence ({reason})", subtitle.display());
             }
             Outcome::Failed(error) => {
                 failed += 1;
-                println!("  failed    {}: {error:#}", subtitle.display());
+                logln!("  failed    {}: {error:#}", subtitle.display());
             }
         }
     }
     for skipped in &plan.skipped {
-        println!("  skipped   {}: {}", skipped.subtitle.display(), skipped.reason);
+        logln!("  skipped   {}: {}", skipped.subtitle.display(), skipped.reason);
     }
-    println!();
-    println!("{synced} synced, {unchanged} unchanged, {failed} failed, {skipped_count} skipped");
-    println!();
+    logln!();
+    if args.dry_run {
+        logln!("{synced} would sync, {unchanged} unchanged, {failed} failed, {skipped_count} skipped");
+    } else {
+        logln!("{synced} synced, {unchanged} unchanged, {failed} failed, {skipped_count} skipped");
+    }
+    logln!();
 
     anyhow::ensure!(failed == 0, "{failed} of {} subtitle files failed", outcomes.len());
     Ok(())
@@ -480,15 +513,19 @@ fn sync_file(
     incorrect_file_path: &Path,
     output_file_path: &Path,
     args: &Arguments,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<serde_json::Value>> {
     if incorrect_file_path.eq(OsStr::new("_")) {
+        anyhow::ensure!(
+            !args.json && !args.dry_run,
+            "debug extraction does not support --json or --dry-run"
+        );
         // DEBUG MODE FOR REFERENCE FILE WAS ACTIVATED
         let ref_file = prepare_reference_file(reference_file_path, args)?;
 
-        println!("input file path was given as '_'");
-        println!("the output file is a .srt file only containing timing information from the reference file");
-        println!("this can be used as a debugging tool");
-        println!();
+        logln!("input file path was given as '_'");
+        logln!("the output file is a .srt file only containing timing information from the reference file");
+        logln!("this can be used as a debugging tool");
+        logln!();
 
         let lines: Vec<(subparse::timetypes::TimeSpan, String)> = ref_file
             .timespans()
@@ -506,12 +543,15 @@ fn sync_file(
             .map_err(|source| TopLevelErrorKind::FailedToGenerateSubtitleData.with_source(subparse_error(source)))?;
         write_data_to_file(output_file_path, data)?;
 
-        return Ok(());
+        return Ok(None);
     }
 
     // open incorrect file before reference file before so that incorrect-file-not-found-errors are not displayed after the long audio extraction
     let inc_file = SubtitleFileHandler::open_sub_file(incorrect_file_path, args.encoding_inc, args.sub_fps_inc)?;
     warn_about_guessed_encoding(incorrect_file_path, &inc_file, "encoding-inc");
+    let input_encoding = inc_file
+        .guessed_encoding()
+        .map(|encoding| format!("guessed input encoding: {encoding}"));
 
     anyhow::ensure!(
         inc_file.can_retime(),
@@ -533,11 +573,41 @@ fn sync_file(
     }
 
     let ref_file = prepare_reference_file(reference_file_path, args)?;
-    let synchronized = synchronize(reference_file_path, &ref_file, incorrect_file_path, inc_file, args)?;
-    write_data_to_file(output_file_path, synchronized.data)?;
-
-    Ok(())
+    let reference_encoding = match &ref_file {
+        InputFileHandler::Subtitle(subtitles) => subtitles
+            .guessed_encoding()
+            .map(|encoding| format!("guessed reference encoding: {encoding}")),
+        InputFileHandler::Video(_) => None,
+    };
+    let mut synchronized = synchronize(reference_file_path, &ref_file, incorrect_file_path, inc_file, args)?;
+    synchronized.warnings.extend(input_encoding);
+    synchronized.warnings.extend(reference_encoding);
+    let written = !args.dry_run && !(args.json && synchronized.review.is_some());
+    if written {
+        write_data_to_file(output_file_path, synchronized.data)?;
+    }
+    let result = serde_json::json!({
+        "schema_version": 1,
+        "status": if synchronized.review.is_some() { "low_confidence" } else { "done" },
+        "dry_run": args.dry_run,
+        "output_path": output_file_path.to_string_lossy(),
+        "backup_path": null,
+        "written": written,
+        "fps_scale": synchronized.fps_scale,
+        "offsets_ms": synchronized.offsets_ms,
+        "split_count": synchronized.split_count,
+        "confidence": if synchronized.review.is_some() { "low" } else { "not_flagged" },
+        "warnings": synchronized.warnings,
+    });
+    if synchronized.review.is_some() && args.json {
+        return Err(LowConfidence(result).into());
+    }
+    Ok(args.json.then_some(result))
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("low confidence alignment")]
+struct LowConfidence(serde_json::Value);
 
 struct Synchronized {
     /// The content of the incorrect file with corrected timing.
@@ -545,6 +615,10 @@ struct Synchronized {
     /// Whether the correction is too small to matter.
     was_in_sync: bool,
     review: Option<&'static str>,
+    fps_scale: f64,
+    offsets_ms: Vec<i64>,
+    split_count: usize,
+    warnings: Vec<String>,
 }
 
 #[derive(Default)]
@@ -713,13 +787,13 @@ fn synchronize(
     for (name, mask) in [("reference", &ref_mask), ("incorrect", &inc_mask)] {
         let ignored = mask.iter().filter(|&&matched| !matched).count();
         if ignored > 0 {
-            println!(
+            logln!(
                 "info: ignoring {} of {} lines of the {} file while matching (lyrics, sound descriptions, signs); pass '--match-all-lines' to use them",
                 ignored,
                 mask.len(),
                 name
             );
-            println!();
+            logln!();
         }
     }
 
@@ -873,13 +947,15 @@ fn synchronize(
         );
     }
     if args.guess_fps_ratio {
-        println!(
+        logln!(
             "info: 'reference file FPS/input file FPS' ratio is {}",
             ratio_index.map_or("1", |index| desc[index])
         );
-        println!();
+        logln!();
     }
     let alg_deltas = line_filter::spread_to_all_lines(&alg_deltas, inc_file.timespans(), &inc_mask);
+    let offsets_ms: Vec<i64> = alg_deltas.iter().map(|delta| delta.as_i64() * args.interval).collect();
+    let split_count = offsets_ms.windows(2).filter(|pair| pair[0] != pair[1]).count();
     let deltas = alg_deltas_to_timing_deltas(&alg_deltas, args.interval);
 
     // group subtitles lines which have the same offset
@@ -906,7 +982,7 @@ fn synchronize(
             .max()
             .expect("a subtitle group should have at least one subtitle line");
 
-        println!(
+        logln!(
             "shifted block of {} subtitles with length {} by {}",
             shift_group_lines.len(),
             max - min,
@@ -914,7 +990,7 @@ fn synchronize(
         );
     }
 
-    println!();
+    logln!();
 
     fn scaled_timespan(ts: TimeSpan, fps_scaling_factor: f64) -> TimeSpan {
         TimeSpan::new(
@@ -930,14 +1006,19 @@ fn synchronize(
         .map(|(&timespan, &delta)| scaled_timespan(timespan, fps_scaling_factor) + delta)
         .collect();
 
+    let mut warnings = Vec::new();
+    if let Some(reason) = review {
+        warnings.push(reason.to_string());
+    }
     if corrected_timespans.iter().any(|ts| ts.start.is_negative()) {
-        println!("warn: some subtitles now have negative timings, which can cause invalid subtitle files");
+        warnings.push("some subtitles have negative timestamps".to_string());
+        logln!("warn: some subtitles now have negative timings, which can cause invalid subtitle files");
         if args.allow_negative_timestamps {
-            println!(
+            logln!(
                 "warn: negative timestamps will be written to file, because you passed '-n' or '--allow-negative-timestamps'",
             );
         } else {
-            println!(
+            logln!(
                 "warn: cues that start before zero will move to zero and keep their duration; pass --allow-negative-timestamps to keep their times",
             );
 
@@ -949,13 +1030,14 @@ fn synchronize(
                 }
             }
         }
-        println!();
+        logln!();
     }
 
     // .idx only has start timepoints (the subtitle is shown until the next subtitle starts) - so retiming with gaps might
     // produce errors
     if output_file_format == SubtitleFormat::VobSubIdx {
-        println!("warn: writing to an '.idx' file can lead to unexpected results due to restrictions of this format");
+        warnings.push("IDX output has timing format restrictions".to_string());
+        logln!("warn: writing to an '.idx' file can lead to unexpected results due to restrictions of this format");
     }
 
     let was_in_sync = folder::is_already_in_sync(inc_file.timespans(), &corrected_timespans);
@@ -969,6 +1051,10 @@ fn synchronize(
         data,
         was_in_sync,
         review,
+        fps_scale: fps_scaling_factor,
+        offsets_ms,
+        split_count,
+        warnings,
     })
 }
 
@@ -981,11 +1067,34 @@ fn main() {
         std::process::exit(2);
     }
 
+    let json_mode = std::env::args_os().any(|arg| arg == "--json");
     match run() {
-        Ok(_) => std::process::exit(0),
+        Ok(result) => {
+            if let Some(result) = result {
+                println!("{result}");
+            }
+            std::process::exit(0)
+        }
         Err(error) => {
+            if let Some(low) = error.downcast_ref::<LowConfidence>() {
+                println!("{}", low.0);
+                std::process::exit(3)
+            }
+            let code = if error.downcast_ref::<video_decoder::MissingToolsError>().is_some() {
+                4
+            } else if error.downcast_ref::<clap::Error>().is_some() {
+                2
+            } else {
+                1
+            };
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::json!({"schema_version": 1, "status": "error", "error": format!("{error:#}"), "exit_code": code})
+                );
+            }
             print_error_chain(error);
-            std::process::exit(1)
+            std::process::exit(code)
         }
     }
 }

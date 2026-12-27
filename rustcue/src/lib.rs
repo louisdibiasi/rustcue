@@ -62,12 +62,12 @@ impl ProgressInfo {
 impl ProgressInfo {
     fn init(&mut self, steps: i64) {
         if let Some(init_msg) = &self.init_msg {
-            println!("{}", init_msg);
+            eprintln!("{}", init_msg);
         }
         let style = ProgressStyle::with_template("{pos} / {len} [{wide_bar}] {percent}% {per_sec} {eta}")
             .expect("valid progress template");
         self.progress_bar = Some(
-            ProgressBar::with_draw_target(Some((steps / self.prescaler) as u64), ProgressDrawTarget::stdout())
+            ProgressBar::with_draw_target(Some((steps / self.prescaler) as u64), ProgressDrawTarget::stderr())
                 .with_style(style),
         );
     }

@@ -44,7 +44,7 @@ fn assert_success(output: &Output) {
     assert!(
         output.status.success(),
         "rustcue failed:\n{}{}",
-        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
         String::from_utf8_lossy(&output.stderr)
     );
 }
@@ -174,7 +174,7 @@ fn framerate_guess_needs_a_clear_overlap_gain() {
                 let input = scratch.file("input.srt", &timed_srt(&input));
                 let output = rustcue(&[&reference, &input, &output_path], &[]);
                 assert_success(&output);
-                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stdout = String::from_utf8_lossy(&output.stderr);
                 let guessed = stdout.lines().find_map(|line| line.split_once("ratio is ")).unwrap().1;
                 let error = worst_cue_error(&output_path, &expected);
                 println!("{length} {seed} {name}: {error} ms ({guessed})");
@@ -213,7 +213,7 @@ fn precise_cue_starts_can_show_a_small_rate_change_when_durations_differ() {
         let input = scratch.file("input.srt", &timed_srt(&input));
         let output = rustcue(&[&reference, &input, &output_path], &[]);
         assert_success(&output);
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = String::from_utf8_lossy(&output.stderr);
         assert!(
             stdout.lines().any(|line| line.ends_with(&format!("ratio is {name}"))),
             "{stdout}"
@@ -294,7 +294,7 @@ fn accepts_blank_lines_and_stray_marks_around_srt_cues() {
         assert!(
             output.status.success(),
             "{name}: {}",
-            String::from_utf8_lossy(&output.stdout)
+            String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(fs::read_to_string(&output_path).unwrap(), repaired, "{name}");
     }
@@ -467,10 +467,23 @@ fn warns_when_the_encoding_is_only_a_guess() {
         let output = rustcue(&[reference, input, &output_path], &["--no-split", "-g"]);
 
         assert_success(&output);
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = String::from_utf8_lossy(&output.stderr);
         assert!(stdout.contains("guessed"), "{stdout}");
         assert!(stdout.contains(flag), "{stdout}");
         assert!(!stdout.contains(other_flag), "{stdout}");
+        let json_run = rustcue(
+            &[reference, input, &output_path],
+            &["--no-split", "-g", "--json", "--dry-run"],
+        );
+        assert_success(&json_run);
+        let value: serde_json::Value = serde_json::from_slice(&json_run.stdout).unwrap();
+        assert!(
+            value["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| warning.as_str().unwrap().contains("guessed"))
+        );
     }
 }
 
@@ -571,7 +584,7 @@ fn says_which_ffmpeg_tool_is_missing() {
             .unwrap();
 
         let stdout = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "{stdout}");
+        assert_eq!(output.status.code(), Some(4), "{stdout}");
         assert!(stdout.contains(expected), "{stdout}");
         assert!(stdout.contains("RUSTCUE_FFMPEG_PATH"), "{stdout}");
         assert!(stdout.contains("RUSTCUE_FFPROBE_PATH"), "{stdout}");
@@ -744,7 +757,7 @@ fn folder_sync_reports_every_failure_and_leaves_the_files_alone() {
     // rustcue itself stands in for ffmpeg: it can be started, but it cannot read videos
     let output = sync_folder(&scratch.0, Some(Path::new(env!("CARGO_BIN_EXE_rustcue"))));
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
     assert!(
         stdout.contains("0 synced, 0 unchanged, 2 failed, 1 skipped"),
@@ -764,7 +777,7 @@ fn folder_sync_reports_an_ambiguous_pair_without_attempting_it() {
     scratch.file("movie.mp4", "unused");
     let subtitle = scratch.file("movie.en.srt", TWO_CUE_REFERENCE);
     let output = sync_folder(&scratch.0, None);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}");
     assert!(stdout.contains("fits several videos"), "{stdout}");
     assert!(
@@ -835,11 +848,23 @@ fn missing_late_speech_warns_and_folder_sync_skips_the_file() {
     assert!(stderr.contains("--no-split"), "{stderr}");
     let error = worst_cue_error(&fixed, &expected);
     assert!(error <= 350, "max cue error: {error} ms");
-    fs::remove_file(fixed).unwrap();
+    fs::remove_file(&fixed).unwrap();
+    let json_run = rustcue(&[&voice, &input, &fixed], &["--json", "--dry-run", "-g"]);
+    assert_eq!(json_run.status.code(), Some(3));
+    let result: serde_json::Value = serde_json::from_slice(&json_run.stdout).unwrap();
+    assert_eq!(result["status"], "low_confidence");
+    assert_eq!(result["confidence"], "low");
+    assert!(!result["warnings"].as_array().unwrap().is_empty());
+    assert!(!fixed.exists());
+    let json_run = rustcue(&[&voice, &input, &input], &["--json", "-g"]);
+    assert_eq!(json_run.status.code(), Some(3));
+    let result: serde_json::Value = serde_json::from_slice(&json_run.stdout).unwrap();
+    assert_eq!(result["written"], false);
+    assert_eq!(fs::read_to_string(&input).unwrap(), original);
 
     let run = sync_folder(&scratch.0, None);
     assert_success(&run);
-    let stdout = String::from_utf8_lossy(&run.stdout);
+    let stdout = String::from_utf8_lossy(&run.stderr);
     assert!(stdout.contains("1 skipped"), "{stdout}");
     assert!(
         stdout.contains("voice.srt") && stdout.contains("low confidence"),
@@ -878,7 +903,7 @@ fn a_cut_in_media_can_look_like_a_framerate_change() {
         let input = scratch.file("input.srt", &timed_srt(&shifted));
         let run = rustcue(&[&voice, &input, &output], &[]);
         assert_success(&run);
-        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stdout = String::from_utf8_lossy(&run.stderr);
         assert!(
             stdout
                 .lines()
@@ -974,8 +999,13 @@ fn folder_sync_fixes_subtitles_and_keeps_the_true_original() {
     scratch.file("broken.mkv", "not a video");
     let broken = scratch.file("broken.srt", &late);
 
+    let preview = rustcue(&[], &["--folder", scratch.0.to_str().unwrap(), "--dry-run"]);
+    assert_eq!(preview.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&preview.stderr).contains("1 would sync"));
+    assert_eq!(fs::read(&subtitle).unwrap(), late.as_bytes());
+    assert!(!scratch.path("show.en.srt.bak").exists());
     let output = sync_folder(&scratch.0, None);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
     assert!(
         stdout.contains("1 synced, 0 unchanged, 1 failed, 0 skipped"),
@@ -992,7 +1022,7 @@ fn folder_sync_fixes_subtitles_and_keeps_the_true_original() {
     // The aligned file is not touched again, although aligning it once more moves cues slightly.
     fs::remove_file(scratch.path("broken.mkv")).unwrap();
     let again = sync_folder(&scratch.0, None);
-    let stdout = String::from_utf8_lossy(&again.stdout);
+    let stdout = String::from_utf8_lossy(&again.stderr);
     assert_success(&again);
     assert!(
         stdout.contains("0 synced, 1 unchanged, 0 failed, 1 skipped"),
@@ -1000,4 +1030,65 @@ fn folder_sync_fixes_subtitles_and_keeps_the_true_original() {
     );
     assert_eq!(fs::read_to_string(&subtitle).unwrap(), aligned);
     assert!(!scratch.path("show.en.srt.bak2").exists());
+}
+
+#[test]
+fn json_result_and_dry_run_are_machine_readable() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_data/rename-baseline");
+    let scratch = Scratch::new("json-result");
+    let output = scratch.path("output.srt");
+    let run = rustcue(
+        &[&data.join("reference.srt"), &data.join("offset.srt"), &output],
+        &["--json", "--dry-run", "--no-split", "-g"],
+    );
+    assert_success(&run);
+    let value: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["status"], "done");
+    assert_eq!(value["dry_run"], true);
+    assert_eq!(value["written"], false);
+    assert_eq!(value["output_path"], output.to_string_lossy().as_ref());
+    assert!(value["backup_path"].is_null());
+    assert_eq!(value["split_count"], 0);
+    assert!(!value["offsets_ms"].as_array().unwrap().is_empty());
+    assert!(value["warnings"].is_array());
+    assert!(!output.exists());
+    let run = rustcue(
+        &[&data.join("reference.srt"), &data.join("split.srt"), &output],
+        &["--json", "-g"],
+    );
+    assert_success(&run);
+    let value: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(value["written"], true);
+    assert!(value["split_count"].as_u64().unwrap() > 0);
+    assert!(output.exists());
+}
+
+#[test]
+fn json_errors_are_reported_and_missing_tools_have_their_own_code() {
+    let scratch = Scratch::new("json-errors");
+    let input = scratch.file("input.srt", TWO_CUE_REFERENCE);
+    let output = scratch.path("output.srt");
+    let bad_args = rustcue(&[], &["--json", "--unknown"]);
+    assert_eq!(bad_args.status.code(), Some(2));
+    let value: serde_json::Value = serde_json::from_slice(&bad_args.stdout).unwrap();
+    assert_eq!(value["exit_code"], 2);
+    let bad = rustcue(&[&scratch.path("missing.srt"), &input, &output], &["--json"]);
+    assert_eq!(bad.status.code(), Some(1));
+    let value: serde_json::Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["exit_code"], 1);
+    let missing = scratch.path("missing-tool");
+    let run = Command::new(env!("CARGO_BIN_EXE_rustcue"))
+        .args([&scratch.path("movie.mkv"), &input, &output])
+        .arg("--json")
+        .env("RUSTCUE_FFMPEG_PATH", &missing)
+        .env("RUSTCUE_FFPROBE_PATH", &missing)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(4));
+    let value: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(value["exit_code"], 4);
+    assert!(!output.exists());
 }

@@ -1,7 +1,7 @@
 mod ffmpeg_binary;
 
 pub use ffmpeg_binary::VideoDecoderFFmpegBinary as VideoDecoder;
-pub use ffmpeg_binary::check_tools;
+pub use ffmpeg_binary::{MissingToolsError, check_tools};
 
 pub trait AudioReceiver {
     type Output;
