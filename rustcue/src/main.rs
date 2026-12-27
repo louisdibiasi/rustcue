@@ -560,20 +560,22 @@ fn timing_jumps(input: &[AlgTimeSpan], deltas: &[AlgTimeDelta], interval: i64) -
     }
     let mut starts: Vec<_> = input
         .iter()
-        .map(|span| span.start())
         .zip(deltas.iter().copied())
+        .map(|(span, delta)| (span.start(), span.end(), delta))
         .collect();
-    starts.sort_by_key(|&(start, _)| start);
+    starts.sort_by_key(|&(start, end, _)| (start, end));
     let mut jumps = TimingJumps::default();
     for pair in starts.windows(2) {
-        let [(before, first), (after, second)] = [pair[0], pair[1]];
+        let [(before, _, first), (after, _, second)] = [pair[0], pair[1]];
         let change_ms = (second - first).as_i64().abs() * interval;
-        if change_ms >= 500 {
-            jumps.count += 1;
-            jumps.largest_ms = jumps.largest_ms.max(change_ms);
+        if change_ms > 0 {
             jumps.rewind_ms = jumps
                 .rewind_ms
                 .max(((before + first) - (after + second)).as_i64() * interval);
+        }
+        if change_ms >= 500 {
+            jumps.count += 1;
+            jumps.largest_ms = jumps.largest_ms.max(change_ms);
         }
     }
     jumps
@@ -1015,5 +1017,34 @@ mod tests {
 
         assert!(alignment_review(&reference, &input, &[AlgTimeDelta::from_i64(-1500); 3], 1).is_some());
         assert!(alignment_review(&reference, &input, &[AlgTimeDelta::from_i64(-500); 3], 1).is_none());
+    }
+    #[test]
+    fn flags_sub_500ms_split_that_reorders_cues() {
+        let span = |a: i64, b: i64| AlgTimeSpan::new(AlgTimePoint::from(a), AlgTimePoint::from(b));
+        let reference = [span(0, 5000)];
+        let input = [span(1000, 1150), span(1200, 2200)];
+        let deltas = [AlgTimeDelta::zero(), AlgTimeDelta::from_i64(-400)];
+        assert_eq!(timing_jumps(&input, &deltas, 1).rewind_ms, 200);
+        assert!(alignment_review(&reference, &input, &deltas, 1).is_some());
+
+        let unsplit = [AlgTimeDelta::zero(), AlgTimeDelta::zero()];
+        assert_eq!(timing_jumps(&input, &unsplit, 1).rewind_ms, 0);
+    }
+
+    #[test]
+    fn timing_jumps_is_deterministic_when_cues_share_a_start_time() {
+        let span = |a: i64, b: i64| AlgTimeSpan::new(AlgTimePoint::from(a), AlgTimePoint::from(b));
+        let input_a = [span(1000, 2000), span(1000, 3000)];
+        let deltas_a = [AlgTimeDelta::from_i64(600), AlgTimeDelta::zero()];
+        let input_b = [input_a[1], input_a[0]];
+        let deltas_b = [deltas_a[1], deltas_a[0]];
+
+        let ja = timing_jumps(&input_a, &deltas_a, 1);
+        let jb = timing_jumps(&input_b, &deltas_b, 1);
+        assert_eq!(
+            (ja.count, ja.largest_ms, ja.rewind_ms),
+            (jb.count, jb.largest_ms, jb.rewind_ms)
+        );
+        assert_eq!(ja.rewind_ms, 600);
     }
 }

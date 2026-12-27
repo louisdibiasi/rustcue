@@ -192,7 +192,7 @@ pub fn is_subtitle_path(path: &Path) -> bool {
 
 pub fn timing_to_alg_timepoint(t: TimePoint, interval: i64) -> AlgTimePoint {
     assert!(interval > 0);
-    AlgTimePoint::from(t.msecs() / interval)
+    AlgTimePoint::from(t.msecs().div_euclid(interval))
 }
 
 pub fn alg_delta_to_delta(t: AlgTimeDelta, interval: i64) -> TimeDelta {
@@ -624,5 +624,37 @@ pub fn print_error_chain(error: anyhow::Error) {
     }
     if error.backtrace().status() == std::backtrace::BacktraceStatus::Captured {
         eprintln!("stack trace: {}", error.backtrace());
+    }
+}
+
+#[cfg(test)]
+mod accuracy_regression_tests {
+    use super::*;
+    #[test]
+    fn timing_to_alg_timepoint_uses_uniform_buckets_across_zero() {
+        assert_eq!(
+            timing_to_alg_timepoint(TimePoint::from_msecs(-15), 10),
+            AlgTimePoint::from(-2)
+        );
+        assert_eq!(
+            timing_to_alg_timepoint(TimePoint::from_msecs(-9), 10),
+            AlgTimePoint::from(-1)
+        );
+        assert_eq!(
+            timing_to_alg_timepoint(TimePoint::from_msecs(0), 10),
+            AlgTimePoint::from(0)
+        );
+        assert_eq!(
+            timing_to_alg_timepoint(TimePoint::from_msecs(9), 10),
+            AlgTimePoint::from(0)
+        );
+        assert_eq!(
+            timing_to_alg_timepoint(TimePoint::from_msecs(10), 10),
+            AlgTimePoint::from(1)
+        );
+
+        let span = TimeSpan::new(TimePoint::from_msecs(-9), TimePoint::from_msecs(9));
+        let alg = timings_to_alg_timespans(&[span], 10)[0];
+        assert!(alg.start() < alg.end());
     }
 }

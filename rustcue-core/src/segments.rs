@@ -1851,19 +1851,34 @@ impl<I: PushIterator<Item = RatingFullSegment>> PushIterator for AggressiveSimpl
 
         let next_interval = Self::intersect_intervals(current_segment.offset_interval, interval);
 
-        if next_interval.0 <= next_interval.1 {
-            let new_delta = ((next_interval.0 + next_interval.1) / 2.) as i64;
+        let lo = next_interval.0.ceil();
+        let hi = next_interval.1.floor();
+        let merged = (lo.is_finite() && hi.is_finite() && lo <= hi).then(|| {
+            let new_delta = ((lo + hi) / 2.) as i64;
             let new_start_rating = Rating::add_mul(pivot_rating, new_delta, -pivot_diff);
+            (new_delta, new_start_rating)
+        });
+        let preserves_non_negative = |new_delta: RatingDelta, new_start_rating: Rating| {
+            let inputs_non_negative = current_segment.seg.data.start_rating() >= Rating::zero()
+                && current_segment.seg.end_rating() >= Rating::zero()
+                && seg.data.start_rating() >= Rating::zero()
+                && seg.end_rating() >= Rating::zero();
+            if !inputs_non_negative {
+                return true;
+            }
+            let merged_len = next_segment.end_point - current_segment.seg.span.start;
+            let new_end_rating = Rating::add_mul(new_start_rating, new_delta, merged_len - TimeDelta::one());
+            new_start_rating >= Rating::zero() && new_end_rating >= Rating::zero()
+        };
 
-            //println!("len1 {} len2 {} min {} max {} delta {} new delta {}", current_segment.seg.span.len(), seg.span.len(), next_interval.0.as_readable_f32(), next_interval.1.as_readable_f32(), current_segment.seg.data.delta.as_readable_f32(), new_delta.as_readable_f32());
-
+        if let Some((new_delta, new_start_rating)) =
+            merged.filter(|&(new_delta, new_start_rating)| preserves_non_negative(new_delta, new_start_rating))
+        {
             current_segment.seg.span.end = next_segment.end_point;
             current_segment.seg.data.delta = new_delta;
             current_segment.seg.data.rating = new_start_rating;
             current_segment.offset_interval = next_interval;
-        //println!("Simplified");
         } else {
-            //println!("push");
             self.iter.push(current_segment.seg);
             current_segment = self.create_segment(seg);
         }
@@ -2233,5 +2248,44 @@ mod tests {
         let (max_rating, max_point) = buffer.maximum();
         assert_eq!(max_point, TimeDelta::zero());
         assert_eq!(max_rating, Rating::convert_from_f64(5.0));
+    }
+    #[test]
+    fn aggressive_simplify_never_makes_non_negative_curve_negative() {
+        let input = vec![seg(1000, 0.0, 0.0), seg(1002, 0.0, 0.02)];
+        let simplified: Vec<RatingFullSegment> = into_push_iter(
+            input.into_iter(),
+            aggressive_simplifiy_ratings_push_iter(
+                TimeDelta::zero(),
+                Rating::convert_from_f64(0.05),
+                collect_to_vec_push_iter(),
+            ),
+        );
+        for segment in simplified {
+            assert!(segment.start_rating() >= Rating::zero());
+            assert!(segment.end_rating() >= Rating::zero());
+        }
+    }
+
+    #[test]
+    fn aggressive_simplify_zero_epsilon_preserves_exact_segments() {
+        let input = vec![seg(100, 0.0, 0.01), seg(150, 1.0, -0.01)];
+        let simplified: Vec<RatingFullSegment> = into_push_iter(
+            input.clone().into_iter(),
+            aggressive_simplifiy_ratings_push_iter(TimeDelta::zero(), Rating::zero(), collect_to_vec_push_iter()),
+        );
+        assert_eq!(simplified.len(), input.len());
+        assert_eq!(simplified[0].data.rating, input[0].data.rating);
+        assert_eq!(simplified[0].data.delta, input[0].data.delta);
+        assert_eq!(simplified[1].data.rating, input[1].data.rating);
+        assert_eq!(simplified[1].data.delta, input[1].data.delta);
+    }
+    #[test]
+    fn aggressive_simplify_zero_epsilon_merges_exact_flat_segments() {
+        let input = vec![seg(100, 5.0, 0.0), seg(200, 5.0, 0.0)];
+        let simplified: Vec<RatingFullSegment> = into_push_iter(
+            input.into_iter(),
+            aggressive_simplifiy_ratings_push_iter(TimeDelta::zero(), Rating::zero(), collect_to_vec_push_iter()),
+        );
+        assert_eq!(simplified.len(), 1);
     }
 }
