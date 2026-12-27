@@ -108,9 +108,13 @@ pub fn spread_to_all_lines<D: Copy>(matched_offsets: &[D], timespans: &[TimeSpan
 }
 
 /// The time between two lines, then between their starts to choose among overlapping ones.
-fn distance(a: TimeSpan, b: TimeSpan) -> (i64, i64) {
-    let gap = a.start.msecs().max(b.start.msecs()) - a.end.msecs().min(b.end.msecs());
-    (gap.max(0), (a.start.msecs() - b.start.msecs()).abs())
+fn distance(a: TimeSpan, b: TimeSpan) -> (i128, u128) {
+    let a_start = i128::from(a.start.msecs());
+    let a_end = i128::from(a.end.msecs());
+    let b_start = i128::from(b.start.msecs());
+    let b_end = i128::from(b.end.msecs());
+    let gap = a_start.max(b_start) - a_end.min(b_end);
+    (gap.max(0), a_start.abs_diff(b_start))
 }
 
 /// The ASS style name of every `Dialogue:` line, in file order.
@@ -120,16 +124,18 @@ pub fn ass_styles(content: &str) -> Vec<String> {
     let mut style_field = None;
     let mut styles = Vec::new();
 
-    for line in content.lines().map(str::trim) {
+    for line in crate::subtitle::lines(content).map(str::trim) {
         if line.starts_with('[') && line.ends_with(']') {
-            in_events = line == "[Events]";
+            in_events = line.eq_ignore_ascii_case("[Events]");
+            field_count = 0;
+            style_field = None;
         } else if !in_events {
             continue;
-        } else if let Some(format) = line.strip_prefix("Format:") {
+        } else if let Some(format) = crate::subtitle::strip_prefix_ascii_ci(line, "Format:") {
             let fields: Vec<&str> = format.split(',').map(str::trim).collect();
             field_count = fields.len();
-            style_field = fields.iter().position(|field| *field == "Style");
-        } else if let Some(dialogue) = line.strip_prefix("Dialogue:") {
+            style_field = fields.iter().position(|field| field.eq_ignore_ascii_case("Style"));
+        } else if let Some(dialogue) = crate::subtitle::strip_prefix_ascii_ci(line, "Dialogue:") {
             let style = style_field.and_then(|i| dialogue.splitn(field_count, ',').nth(i));
             styles.push(style.unwrap_or_default().trim().to_string());
         }
@@ -179,19 +185,23 @@ enum LineKind {
 
 fn line_kind(format: SubtitleFormat, text: &str) -> LineKind {
     if format == SubtitleFormat::SubStationAlpha && has_positioning_tag(text) {
-        LineKind::SignOrSong
-    } else if !is_lyrics_or_bracketed(format, text) {
+        return LineKind::SignOrSong;
+    }
+    let plain = plain_text(format, text);
+    if !is_lyrics_or_bracketed(&plain) {
         LineKind::Speech
-    } else if text.contains(NOTES) {
+    } else if plain.contains(NOTES) {
         LineKind::SignOrSong
     } else {
         LineKind::Bracketed
     }
 }
 
-fn is_lyrics_or_bracketed(format: SubtitleFormat, text: &str) -> bool {
-    let plain = plain_text(format, text);
-    let lines: Vec<&str> = plain.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+fn is_lyrics_or_bracketed(plain: &str) -> bool {
+    let lines: Vec<&str> = crate::subtitle::lines(plain)
+        .map(|line| line.trim_matches(is_blank))
+        .filter(|line| !line.is_empty())
+        .collect();
     let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
         return false;
     };
@@ -212,7 +222,10 @@ fn has_positioning_tag(text: &str) -> bool {
     text.split('{')
         .skip(1)
         .filter_map(|rest| rest.split_once('}'))
-        .any(|(tags, _)| POSITIONING_TAGS.iter().any(|tag| tags.contains(tag)))
+        .any(|(tags, _)| {
+            let lower = tags.to_ascii_lowercase();
+            POSITIONING_TAGS.iter().any(|&tag| lower.contains(tag))
+        })
 }
 
 /// The text without `{...}` and `<...>` tags, one row per line.
@@ -249,13 +262,17 @@ fn plain_text(format: SubtitleFormat, text: &str) -> String {
     }
 }
 
+fn is_blank(c: char) -> bool {
+    c.is_whitespace() || crate::srt_repair::INVISIBLE.contains(&c)
+}
+
 fn starts_with_note(line: &str) -> bool {
-    line.trim_start_matches(|c: char| c.is_whitespace() || is_dash(c))
+    line.trim_start_matches(|c: char| is_blank(c) || is_dash(c))
         .starts_with(NOTES)
 }
 
 fn ends_with_note(line: &str) -> bool {
-    line.trim_end().ends_with(NOTES)
+    line.trim_end_matches(is_blank).ends_with(NOTES)
 }
 
 fn is_dash(c: char) -> bool {
@@ -275,7 +292,7 @@ fn is_only_bracketed(line: &str) -> bool {
             if open.pop() != Some(c) {
                 return false;
             }
-        } else if open.is_empty() && !(c.is_whitespace() || is_dash(c) || NOTES.contains(&c) || "~～".contains(c)) {
+        } else if open.is_empty() && !(is_blank(c) || is_dash(c) || NOTES.contains(&c) || "~～".contains(c)) {
             return false;
         }
     }
@@ -307,6 +324,8 @@ mod tests {
             "<font size=\"15\">[music]</font>",
             "[music] ♪",
             "{\\i1}[thunder]{\\i0}\\N♪ oh ♪",
+            "\u{feff}[door slams]\u{200b}",
+            "\u{200b}♪ la la ♪\u{feff}",
         ] {
             assert!(ignored(text), "{text:?} should be ignored");
         }
@@ -321,6 +340,8 @@ mod tests {
             "JOHN: (whispers)",
             "[phone] hello [beep]",
             "♪ la la ♪\n- Turn it off!",
+            "♪ la la ♪\r- Turn it off!",
+            "- Turn it off!\r♪ la la ♪",
             "{\\an8}Up here.",
             "a < b (maybe)",
             "[unfinished",
@@ -332,10 +353,15 @@ mod tests {
 
     #[test]
     fn positioning_tags_only_count_in_ass_files() {
-        let text = "{\\an8\\pos(1,2)}Bakery";
+        for text in ["{\\an8\\pos(1,2)}Bakery", "{\\POS(1,2)}Bakery", "{\\Move(0,0,1,1)}Sign"] {
+            assert_eq!(line_kind(SubtitleFormat::SubStationAlpha, text), LineKind::SignOrSong);
+            assert_eq!(line_kind(SubtitleFormat::SubRip, text), LineKind::Speech);
+        }
+    }
 
-        assert_eq!(line_kind(SubtitleFormat::SubStationAlpha, text), LineKind::SignOrSong);
-        assert_eq!(line_kind(SubtitleFormat::SubRip, text), LineKind::Speech);
+    #[test]
+    fn ignores_notes_hidden_inside_override_tags() {
+        assert_eq!(line_kind(SubtitleFormat::SubRip, "{♪}[a]"), LineKind::Bracketed);
     }
 
     #[test]
@@ -375,6 +401,28 @@ mod tests {
     }
 
     #[test]
+    fn reads_ass_styles_with_bare_cr_line_endings() {
+        let content = "[Events]\rFormat: Layer, Start, End, Style, Text\rDialogue: 0,a,b,Signs,x\r";
+
+        assert_eq!(ass_styles(content), ["Signs"]);
+    }
+
+    #[test]
+    fn reads_ass_styles_case_insensitively() {
+        let content = "[events]\nformat: layer, start, end, style, text\ndialogue: 0,a,b,Signs,x\n";
+
+        assert_eq!(ass_styles(content), ["Signs"]);
+    }
+
+    #[test]
+    fn resets_ass_style_columns_between_sections() {
+        let content = "[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,a,b,Signs,x\n\
+                       [Events]\nDialogue: 0,a,b,Default,y\n";
+
+        assert_eq!(ass_styles(content), ["Signs", ""]);
+    }
+
+    #[test]
     fn matches_all_lines_if_none_would_be_left() {
         let texts = vec![Some("♪".to_string()), Some("[x]".to_string())];
 
@@ -409,5 +457,16 @@ mod tests {
         let mask = [true, true, false, false, false];
 
         assert_eq!(spread_to_all_lines(&[1, 2], &timespans, &mask), [1, 2, 1, 2, 2]);
+    }
+
+    #[test]
+    fn does_not_overflow_when_spreading_extreme_timespans() {
+        let timespans = [
+            TimeSpan::new(TimePoint::from_msecs(i64::MIN), TimePoint::from_msecs(0)),
+            TimeSpan::new(TimePoint::from_msecs(1), TimePoint::from_msecs(2)),
+        ];
+        let mask = [true, false];
+
+        assert_eq!(spread_to_all_lines(&[7], &timespans, &mask), [7, 7]);
     }
 }

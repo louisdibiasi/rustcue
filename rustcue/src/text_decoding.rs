@@ -119,23 +119,24 @@ pub fn decode(data: &[u8], encoding: Option<&'static Encoding>) -> Result<Decode
         None => guess_encoding(data)?,
     };
 
-    let (decoded, encoding, had_errors) = encoding.decode(data);
+    let (decoded, had_errors) = encoding.decode_with_bom_removal(data);
     if had_errors {
         return Err(SubparseError::from(ErrorKind::DecodingError));
     }
     // Plain ASCII reads the same in whichever encoding was guessed.
     let is_guess = certain_encoding.is_none() && decoded.as_bytes() != data;
+    let bom: &'static [u8] = match Encoding::for_bom(data) {
+        Some((bom_encoding, _)) if bom_encoding == encoding && encoding == UTF_8 => b"\xef\xbb\xbf",
+        Some((bom_encoding, _)) if bom_encoding == encoding && encoding == UTF_16LE => b"\xff\xfe",
+        Some((bom_encoding, _)) if bom_encoding == encoding && encoding == UTF_16BE => b"\xfe\xff",
+        _ => b"",
+    };
     Ok(Decoded {
         text: decoded.into_owned(),
         guessed_encoding: is_guess.then(|| encoding.name()),
         encoding,
         legacy: (![UTF_8, UTF_16LE, UTF_16BE].contains(&encoding)).then(|| data.to_vec()),
-        bom: match Encoding::for_bom(data).map(|(_, size)| size) {
-            Some(3) => b"\xef\xbb\xbf",
-            Some(2) if encoding == UTF_16LE => b"\xff\xfe",
-            Some(2) => b"\xfe\xff",
-            _ => b"",
-        },
+        bom,
     })
 }
 
@@ -159,6 +160,9 @@ fn has_windows_1251_capitals(data: &[u8]) -> bool {
 
 /// The numbers, spaces and line breaks of a subtitle file have a zero as one of their two bytes.
 fn utf16_without_mark(data: &[u8]) -> Option<&'static Encoding> {
+    if data.len() < 2 || data.len() & 1 != 0 {
+        return None;
+    }
     let zeros = |offset: usize| data.iter().skip(offset).step_by(2).filter(|&&byte| byte == 0).count();
     let (even, odd) = (zeros(0), zeros(1));
     let is_common = |zeros: usize| zeros > data.len() / 8;
@@ -242,5 +246,28 @@ mod tests {
         }
         let explicit = decode(&encode(&text, WINDOWS_1251), Some(WINDOWS_1251)).unwrap();
         assert_eq!(explicit.guessed_encoding, None);
+    }
+
+    #[test]
+    fn honors_explicit_encoding_when_bytes_start_with_another_bom() {
+        let mut win1252 = b"\xef\xbb\xbf".to_vec();
+        win1252.extend_from_slice(&encode(&cue("Caf\u{e9}"), WINDOWS_1252));
+        let decoded = decode(&win1252, Some(WINDOWS_1252)).unwrap();
+        assert_eq!(decoded.encoding, WINDOWS_1252);
+        assert!(decoded.bom.is_empty());
+        assert_eq!(decoded.text, format!("\u{ef}\u{bb}\u{bf}{}", cue("Caf\u{e9}")));
+
+        let body = utf16be(&cue("Hi"));
+        let utf16 = [b"\xff\xfe".as_slice(), body.as_slice()].concat();
+        let decoded = decode(&utf16, Some(UTF_16BE)).unwrap();
+        assert_eq!(decoded.encoding, UTF_16BE);
+        assert!(decoded.bom.is_empty());
+        assert_eq!(decoded.text, format!("\u{fffe}{}", cue("Hi")));
+    }
+
+    #[test]
+    fn does_not_guess_utf16_for_odd_length_data() {
+        assert_eq!(utf16_without_mark(b"\x00"), None);
+        assert_eq!(utf16_without_mark(b"A\x00B"), None);
     }
 }

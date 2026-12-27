@@ -6,14 +6,14 @@
 //! would become one.
 
 /// Characters that make a line look empty without being removed by `str::trim`.
-const INVISIBLE: [char; 2] = ['\u{feff}', '\u{200b}'];
+pub(crate) const INVISIBLE: [char; 2] = ['\u{feff}', '\u{200b}'];
 
 /// Returns `content` with the cue separators made regular:
 ///
 /// * a blank line that is not followed by a new cue is removed, so the text joins the cue before it
 /// * a cue without a number gets the previous number plus one
 pub fn repair(content: &str) -> String {
-    let lines: Vec<&str> = content.lines().collect();
+    let lines: Vec<&str> = crate::subtitle::lines(content).collect();
     let mut next_visible = vec![None; lines.len()];
     let mut next = None;
     for (position, line) in lines.iter().enumerate().rev() {
@@ -35,6 +35,9 @@ pub fn repair(content: &str) -> String {
                 || next_visible[position].is_none_or(|next| starts_block(&lines, next, next_visible[next]));
             if separates {
                 if !line.trim().is_empty() {
+                    if !at_block_start && next_visible[position].is_some() {
+                        output.push(String::new());
+                    }
                     position += 1;
                     continue;
                 }
@@ -72,9 +75,15 @@ pub fn repair(content: &str) -> String {
         position += 1;
     }
 
-    let newline = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let newline = if content.contains("\r\n") {
+        "\r\n"
+    } else if content.contains('\r') {
+        "\r"
+    } else {
+        "\n"
+    };
     let mut repaired = output.join(newline);
-    if content.ends_with('\n') {
+    if content.ends_with(['\n', '\r']) {
         repaired.push_str(newline);
     }
     repaired
@@ -117,7 +126,7 @@ fn parse_index(line: &str) -> Option<i64> {
 /// rejects it instead of it being read as dialog.
 fn is_timing(line: &str) -> bool {
     let line = visible(line);
-    line.starts_with(|c: char| c.is_ascii_digit() || c == '-')
+    line.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
         && line.split_once("-->").is_some_and(|(start, _)| start.contains(':'))
 }
 
@@ -161,6 +170,7 @@ mod tests {
         for broken in [
             "2\n00:00:03.000 --> 00:00:04.000\nB",
             "2.\n00:00:03,000 --> 00:00:04,000\nB",
+            "2\n+00:00:03,000 --> 00:00:04,000\nB",
         ] {
             let content = format!("{CUE_1}A\n\n{broken}");
 
@@ -192,5 +202,41 @@ mod tests {
         let content = format!("junk\n\n{CUE_1}A");
 
         assert_eq!(repair(&content), content);
+    }
+
+    #[test]
+    fn keeps_a_separator_when_only_an_invisible_line_divides_cues() {
+        for mark in ["\u{feff}", "\u{200b}"] {
+            let content = format!("{CUE_1}A\n{mark}\n{CUE_2}");
+
+            assert_eq!(repair(&content), format!("{CUE_1}A\n\n{CUE_2}"));
+        }
+    }
+
+    #[test]
+    fn does_not_add_extra_separator_for_invisible_line_after_blank_or_at_eof() {
+        let before = format!("{CUE_1}A\n\n\u{200b}\n{CUE_2}");
+        assert_eq!(repair(&before), format!("{CUE_1}A\n\n{CUE_2}"));
+
+        let trailing = format!("{CUE_1}A\n\u{feff}");
+        assert_eq!(repair(&trailing), format!("{CUE_1}A"));
+    }
+
+    #[test]
+    fn keeps_unnumbered_plus_signed_timing_line_separate() {
+        let content = format!("{CUE_1}A\n\n+00:00:03,000 --> 00:00:04,000\nB");
+
+        assert_eq!(
+            repair(&content),
+            format!("{CUE_1}A\n\n2\n+00:00:03,000 --> 00:00:04,000\nB")
+        );
+    }
+
+    #[test]
+    fn repairs_bare_cr_line_endings() {
+        let content = "1\r00:00:01,000 --> 00:00:02,000\rA\r\rB\r\r2\r00:00:03,000 --> 00:00:04,000\rC\r";
+        let expected = "1\r00:00:01,000 --> 00:00:02,000\rA\rB\r\r2\r00:00:03,000 --> 00:00:04,000\rC\r";
+
+        assert_eq!(repair(content), expected);
     }
 }

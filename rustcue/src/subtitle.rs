@@ -158,7 +158,7 @@ impl Clock {
     fn parse(self, token: &str) -> Result<i64> {
         if let Self::Frames(fps) = self {
             let frames: i64 = token.parse().context("invalid frame number")?;
-            return bounded((frames as f64 * 1000.0 / fps) as i128);
+            return bounded((frames as f64 * 1000.0 / fps).round() as i128);
         }
         let separator = match self {
             Self::Srt => ',',
@@ -171,15 +171,40 @@ impl Clock {
         let mins = parts.next().context("missing minutes")?;
         let secs = parts.next().context("missing seconds")?;
         ensure!(parts.next().is_none(), "invalid timestamp");
-        let whole_negative = hours.starts_with('-') && [mins, secs, fraction].iter().all(|part| !part.starts_with('-'));
-        let hours = if whole_negative { &hours[1..] } else { hours };
-        let number = |s: &str| s.parse::<i64>().map(i128::from).context("invalid timestamp number");
-        let fraction_scale = if matches!(self, Self::Ass) { 10 } else { 1 };
-        let value = number(hours)? * 3_600_000
-            + number(mins)? * 60_000
-            + number(secs)? * 1000
-            + number(fraction)? * fraction_scale;
-        bounded(if whole_negative { -value } else { value })
+        let (negative, hours) = if let Some(rest) = hours.strip_prefix('-') {
+            (true, rest)
+        } else if let (Self::Idx, Some(rest)) = (self, hours.strip_prefix('+')) {
+            (false, rest)
+        } else {
+            (false, hours)
+        };
+        let digits = |s: &str| -> Result<i128> {
+            ensure!(
+                !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()),
+                "invalid timestamp number"
+            );
+            s.parse::<i64>().map(i128::from).context("invalid timestamp number")
+        };
+        let hours = digits(hours)?;
+        let mins = digits(mins)?;
+        let secs = digits(secs)?;
+        ensure!(mins < 60 && secs < 60, "invalid timestamp");
+        let fraction_value = digits(fraction)?;
+        let fraction_ms = match self {
+            Self::Ass => match fraction.len() {
+                1 => fraction_value * 100,
+                2 => fraction_value * 10,
+                3 => fraction_value,
+                _ => anyhow::bail!("invalid ASS/SSA fractional seconds"),
+            },
+            Self::Srt | Self::Idx => {
+                ensure!(fraction.len() == 3, "expected 3 fractional digits in timestamp");
+                fraction_value
+            }
+            Self::Frames(_) => unreachable!(),
+        };
+        let value = hours * 3_600_000 + mins * 60_000 + secs * 1000 + fraction_ms;
+        bounded(if negative { -value } else { value })
     }
 
     fn render(self, output: &mut String, time: i64) {
@@ -189,10 +214,14 @@ impl Clock {
             write!(output, "{frames}").unwrap();
             return;
         }
-        if time < 0 {
+        let negative = time < 0;
+        let mut time = time.abs();
+        if matches!(self, Self::Ass) {
+            time = (time + 5) / 10 * 10;
+        }
+        if negative && time > 0 {
             output.push('-');
         }
-        let time = time.abs();
         let (h, m, s, ms) = (time / 3_600_000, time / 60_000 % 60, time / 1000 % 60, time % 1000);
         match self {
             Self::Srt => write!(output, "{h:02}:{m:02}:{s:02},{ms:03}"),
@@ -212,7 +241,13 @@ fn bounded(time: i128) -> Result<i64> {
     Ok(time as i64)
 }
 
-fn lines(source: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn strip_prefix_ascii_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &text[prefix.len()..])
+}
+
+pub(crate) fn lines(source: &str) -> impl Iterator<Item = &str> {
     let mut rest = source;
     std::iter::from_fn(move || {
         if rest.is_empty() {
@@ -276,7 +311,10 @@ impl AssFields {
     fn parse(format: &str) -> Result<Self> {
         let fields: Vec<_> = format.split(',').map(str::trim).collect();
         let find = |name| -> Result<_> {
-            let mut matching = fields.iter().enumerate().filter(|(_, field)| **field == name);
+            let mut matching = fields
+                .iter()
+                .enumerate()
+                .filter(|(_, field)| field.eq_ignore_ascii_case(name));
             let (index, _) = matching
                 .next()
                 .with_context(|| format!("missing {name} column in ASS Format"))?;
@@ -291,7 +329,7 @@ impl AssFields {
             count: fields.len(),
             start: find("Start")?,
             end: find("End")?,
-            style: fields.iter().position(|&f| f == "Style"),
+            style: fields.iter().position(|f| f.eq_ignore_ascii_case("Style")),
         })
     }
 
@@ -318,12 +356,12 @@ fn parse_ass(source: &str) -> Result<Vec<Cue<'_>>> {
         let line = line.trim_start();
         let parsed = (|| -> Result<()> {
             if line.starts_with('[') && line.trim_end().ends_with(']') {
-                in_events = line.trim_end() == "[Events]";
+                in_events = line.trim_end().eq_ignore_ascii_case("[Events]");
                 fields = None;
             } else if in_events {
-                if let Some(format) = line.strip_prefix("Format:") {
+                if let Some(format) = strip_prefix_ascii_ci(line, "Format:") {
                     fields = Some(AssFields::parse(format)?);
-                } else if let Some(dialogue) = line.strip_prefix("Dialogue:") {
+                } else if let Some(dialogue) = strip_prefix_ascii_ci(line, "Dialogue:") {
                     cues.push(
                         fields
                             .as_ref()
@@ -381,8 +419,14 @@ fn parse_microdvd(source: &str, fps: f64) -> Result<Vec<Cue<'_>>> {
         let (start, tail) =
             frame_token(line.trim_start()).with_context(|| format!("invalid MicroDVD cue on line {}", index + 1))?;
         let (end, text) = frame_token(tail).with_context(|| format!("invalid MicroDVD cue on line {}", index + 1))?;
+        fn header_frame(s: &str) -> Option<&str> {
+            (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.trim_start_matches('0'))
+        }
         let is_fps_header = first
-            && matches!((start, end), ("1", "1") | ("0", "0"))
+            && matches!(
+                (header_frame(start), header_frame(end)),
+                (Some(""), Some("")) | (Some("1"), Some("1"))
+            )
             && text
                 .trim()
                 .parse::<f64>()
@@ -404,4 +448,85 @@ fn parse_microdvd(source: &str, fps: f64) -> Result<Vec<Cue<'_>>> {
         }
     }
     Ok(cues)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_signed_subfields_and_out_of_range_timestamp_parts() {
+        for bad in [
+            "00:-01:00,000",
+            "00:00:-05,000",
+            "00:00:05,-500",
+            "--01:00:00,000",
+            "00:+01:00,000",
+            "00:00:01,+500",
+            "+00:00:01,000",
+            "00:60:00,000",
+            "00:00:60,000",
+            "00:00:01,5",
+            "00:00:01,50",
+            "00:00:01,1234",
+        ] {
+            assert!(Clock::Srt.parse(bad).is_err(), "{bad} should be rejected");
+        }
+        assert!(Clock::Idx.parse("00:00:01:5").is_err());
+        assert!(Clock::Idx.parse("00:00:01:1234").is_err());
+        assert!(Clock::Ass.parse("0:00:01.1234").is_err());
+        assert!(Clock::Ass.parse("0:00:01.").is_err());
+    }
+
+    #[test]
+    fn parses_ass_fractions_and_idx_plus_delay() {
+        assert_eq!(Clock::Ass.parse("0:00:01.5").unwrap(), 1500);
+        assert_eq!(Clock::Ass.parse("0:00:01.50").unwrap(), 1500);
+        assert_eq!(Clock::Ass.parse("0:00:01.500").unwrap(), 1500);
+        assert_eq!(Clock::Ass.parse("0:00:01:50").unwrap(), 1500);
+        assert_eq!(Clock::Idx.parse("+00:00:01:500").unwrap(), 1500);
+        assert_eq!(Clock::Idx.parse("-00:00:01:500").unwrap(), -1500);
+        assert_eq!(Clock::Srt.parse("-00:00:01,250").unwrap(), -1250);
+    }
+
+    #[test]
+    fn parses_ass_headers_and_columns_case_insensitively() {
+        let source = "[events]\nformat: layer, start, end, style, text\ndialogue: 0,0:00:01.00,0:00:02.00,Signs,Hi\n";
+        let cues = parse_ass(source).unwrap();
+
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].times, (1000, 2000));
+        assert_eq!(cues[0].style, "Signs");
+        assert_eq!(cues[0].text, Some("Hi"));
+    }
+
+    #[test]
+    fn rounds_microdvd_frame_times_and_ass_centiseconds() {
+        assert_eq!(Clock::Frames(24.0).parse("1").unwrap(), 42);
+        assert_eq!(Clock::Frames(24.0).parse("-1").unwrap(), -42);
+
+        let render = |clock: Clock, ms: i64| {
+            let mut out = String::new();
+            clock.render(&mut out, ms);
+            out
+        };
+        assert_eq!(render(Clock::Ass, 1999), "0:00:02.00");
+        assert_eq!(render(Clock::Ass, 1994), "0:00:01.99");
+        assert_eq!(render(Clock::Ass, 3_599_999), "1:00:00.00");
+        assert_eq!(render(Clock::Ass, -4), "0:00:00.00");
+        assert_eq!(render(Clock::Ass, -5), "-0:00:00.01");
+        assert_eq!(render(Clock::Srt, 1999), "00:00:01,999");
+    }
+
+    #[test]
+    fn skips_zero_padded_microdvd_fps_header_only_when_frames_match() {
+        for header in ["{001}{001}25.000", "{000}{000}23.976"] {
+            let input = format!("{header}\n{{25}}{{50}}Hi\n");
+            let cues = parse_microdvd(&input, 25.0).unwrap();
+            assert_eq!(cues.len(), 1);
+            assert_eq!(cues[0].text, Some("Hi"));
+        }
+        let mismatched = parse_microdvd("{0}{1}25.000\n{25}{50}Hi\n", 25.0).unwrap();
+        assert_eq!(mismatched.len(), 2);
+    }
 }
