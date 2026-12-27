@@ -6,7 +6,7 @@ rustcue is a GPL-3.0 fork of [kaegi’s alass](https://github.com/kaegi/alass). 
 
 ## Get started
 
-Unpack a release archive or build with Rust and a C compiler.
+Download Windows or Linux builds from [Releases](https://github.com/louisdibiasi/rustcue/releases), or build with Rust and a C compiler.
 
 ```sh
 cargo build --release --locked -p rustcue
