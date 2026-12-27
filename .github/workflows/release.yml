@@ -20,6 +20,12 @@ jobs:
           - runner: windows-2022
             target: x86_64-pc-windows-msvc
             extension: zip
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            extension: tar.gz
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            extension: tar.gz
     runs-on: ${{ matrix.runner }}
     env:
       TARGET: ${{ matrix.target }}
@@ -38,13 +44,14 @@ jobs:
       - name: Build
         run: cargo +stable build --locked --release --target "$env:TARGET" -p rustcue
         shell: pwsh
-      - name: Package Linux binary
-        if: runner.os == 'Linux'
+      - name: Package Unix binary
+        if: runner.os == 'Linux' || runner.os == 'macOS'
         shell: bash
         run: |
           mkdir package
-          cp "target/$TARGET/release/rustcue" LICENSE README.md package/
-          tar -czf "$ARCHIVE" -C package rustcue LICENSE README.md
+          cp "target/$TARGET/release/rustcue" LICENSE README.md benchmark.py benchmark_speed.py package/
+          cp -R docs package/
+          tar -czf "$ARCHIVE" -C package rustcue LICENSE README.md benchmark.py benchmark_speed.py docs
           mkdir smoke
           tar -xzf "$ARCHIVE" -C smoke
           smoke/rustcue --version
@@ -52,7 +59,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -LiteralPath "target/$env:TARGET/release/rustcue.exe", LICENSE, README.md -DestinationPath $env:ARCHIVE
+          Compress-Archive -LiteralPath "target/$env:TARGET/release/rustcue.exe", LICENSE, README.md, benchmark.py, benchmark_speed.py, docs -DestinationPath $env:ARCHIVE
           Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath smoke
           & .\smoke\rustcue.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

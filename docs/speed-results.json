@@ -1,0 +1,575 @@
+{
+  "machine": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "python": "3.15.0 free-threading build (tags/v3.15.0:d220409, Oct  9 2026, 11:48:16) [MSC v.1951 64 bit (AMD64)]",
+  "versions": {
+    "rustcue": "rustcue 0.2.0",
+    "alass": "alass-cli 2.0.0",
+    "ffsubsync": "ffsubsync 0.5.1",
+    "ffmpeg": "ffmpeg version 9.1-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers"
+  },
+  "alass_source": "874f02d (caller must supply a build of this revision)",
+  "runs": 3,
+  "memory": "sampled peak sum of working sets of process and descendants; shared pages can be counted more than once",
+  "inputs": "synthetic voiced tones and subtitle timings, constant 2800 ms delay",
+  "results": [
+    {
+      "reference": "subtitle",
+      "minutes": 2,
+      "engine": "rustcue",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.02787940000052913,
+          "peak_bytes": 13082624,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.03981339999882039,
+          "peak_bytes": 10768384,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.03960140000162937,
+          "peak_bytes": 10997760,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        }
+      ],
+      "median_seconds": 0.03960140000162937,
+      "median_peak_bytes": 10997760,
+      "median_cue_error_ms": 0.0
+    },
+    {
+      "reference": "subtitle",
+      "minutes": 2,
+      "engine": "alass",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.03983189999962633,
+          "peak_bytes": 13246464,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.040167000001019915,
+          "peak_bytes": 10772480,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.04671700000108103,
+          "peak_bytes": 10772480,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        }
+      ],
+      "median_seconds": 0.040167000001019915,
+      "median_peak_bytes": 10772480,
+      "median_cue_error_ms": 0.0
+    },
+    {
+      "reference": "subtitle",
+      "minutes": 2,
+      "engine": "ffsubsync",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.3169430999987526,
+          "peak_bytes": 78266368,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.3223972000014328,
+          "peak_bytes": 78245888,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.31733140000142157,
+          "peak_bytes": 77881344,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        }
+      ],
+      "median_seconds": 0.31733140000142157,
+      "median_peak_bytes": 78245888,
+      "median_cue_error_ms": 0.0
+    },
+    {
+      "reference": "audio",
+      "minutes": 2,
+      "engine": "rustcue",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.136813400000392,
+          "peak_bytes": 41291776,
+          "median_cue_error_ms": 578.0,
+          "worst_cue_error_ms": 749
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.1272399999998015,
+          "peak_bytes": 41418752,
+          "median_cue_error_ms": 578.0,
+          "worst_cue_error_ms": 749
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.12258330000076967,
+          "peak_bytes": 40792064,
+          "median_cue_error_ms": 578.0,
+          "worst_cue_error_ms": 749
+        }
+      ],
+      "median_seconds": 0.1272399999998015,
+      "median_peak_bytes": 41291776,
+      "median_cue_error_ms": 578.0
+    },
+    {
+      "reference": "audio",
+      "minutes": 2,
+      "engine": "alass",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.14671090000047116,
+          "peak_bytes": 250003456,
+          "median_cue_error_ms": 578.0,
+          "worst_cue_error_ms": 749
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.14146640000035404,
+          "peak_bytes": 250654720,
+          "median_cue_error_ms": 578.0,
+          "worst_cue_error_ms": 749
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.1703723999999056,
+          "peak_bytes": 250064896,
+          "median_cue_error_ms": 578.0,
+          "worst_cue_error_ms": 749
+        }
+      ],
+      "median_seconds": 0.14671090000047116,
+      "median_peak_bytes": 250064896,
+      "median_cue_error_ms": 578.0
+    },
+    {
+      "reference": "audio",
+      "minutes": 2,
+      "engine": "ffsubsync",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.5841378000004624,
+          "peak_bytes": 126857216,
+          "median_cue_error_ms": 468.5,
+          "worst_cue_error_ms": 525
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.5975403000011283,
+          "peak_bytes": 127221760,
+          "median_cue_error_ms": 468.5,
+          "worst_cue_error_ms": 525
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.5699383999999554,
+          "peak_bytes": 126783488,
+          "median_cue_error_ms": 468.5,
+          "worst_cue_error_ms": 525
+        }
+      ],
+      "median_seconds": 0.5841378000004624,
+      "median_peak_bytes": 126857216,
+      "median_cue_error_ms": 468.5
+    },
+    {
+      "reference": "subtitle",
+      "minutes": 10,
+      "engine": "rustcue",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.04052140000021609,
+          "peak_bytes": 14127104,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.05309870000019146,
+          "peak_bytes": 14921728,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.0449255000003177,
+          "peak_bytes": 14082048,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        }
+      ],
+      "median_seconds": 0.0449255000003177,
+      "median_peak_bytes": 14127104,
+      "median_cue_error_ms": 0.0
+    },
+    {
+      "reference": "subtitle",
+      "minutes": 10,
+      "engine": "alass",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.04404650000105903,
+          "peak_bytes": 13946880,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.054013900000427384,
+          "peak_bytes": 14368768,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.05258430000139924,
+          "peak_bytes": 13467648,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        }
+      ],
+      "median_seconds": 0.05258430000139924,
+      "median_peak_bytes": 13946880,
+      "median_cue_error_ms": 0.0
+    },
+    {
+      "reference": "subtitle",
+      "minutes": 10,
+      "engine": "ffsubsync",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.36408289999963017,
+          "peak_bytes": 92950528,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.35927000000083353,
+          "peak_bytes": 92565504,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.3630228999991232,
+          "peak_bytes": 92540928,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        }
+      ],
+      "median_seconds": 0.3630228999991232,
+      "median_peak_bytes": 92565504,
+      "median_cue_error_ms": 0.0
+    },
+    {
+      "reference": "audio",
+      "minutes": 10,
+      "engine": "rustcue",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.1849930000007589,
+          "peak_bytes": 41381888,
+          "median_cue_error_ms": 434.0,
+          "worst_cue_error_ms": 434
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.18087190000005648,
+          "peak_bytes": 41414656,
+          "median_cue_error_ms": 434.0,
+          "worst_cue_error_ms": 434
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.1805902000014612,
+          "peak_bytes": 41459712,
+          "median_cue_error_ms": 434.0,
+          "worst_cue_error_ms": 434
+        }
+      ],
+      "median_seconds": 0.18087190000005648,
+      "median_peak_bytes": 41414656,
+      "median_cue_error_ms": 434.0
+    },
+    {
+      "reference": "audio",
+      "minutes": 10,
+      "engine": "alass",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.2663479000002553,
+          "peak_bytes": 250372096,
+          "median_cue_error_ms": 434.0,
+          "worst_cue_error_ms": 434
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.25702760000058333,
+          "peak_bytes": 250662912,
+          "median_cue_error_ms": 434.0,
+          "worst_cue_error_ms": 434
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.27607519999946817,
+          "peak_bytes": 250265600,
+          "median_cue_error_ms": 434.0,
+          "worst_cue_error_ms": 434
+        }
+      ],
+      "median_seconds": 0.2663479000002553,
+      "median_peak_bytes": 250372096,
+      "median_cue_error_ms": 434.0
+    },
+    {
+      "reference": "audio",
+      "minutes": 10,
+      "engine": "ffsubsync",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.8905009999998583,
+          "peak_bytes": 128045056,
+          "median_cue_error_ms": 390.0,
+          "worst_cue_error_ms": 390
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.8989457999996375,
+          "peak_bytes": 128327680,
+          "median_cue_error_ms": 390.0,
+          "worst_cue_error_ms": 390
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.8885042000001704,
+          "peak_bytes": 128544768,
+          "median_cue_error_ms": 390.0,
+          "worst_cue_error_ms": 390
+        }
+      ],
+      "median_seconds": 0.8905009999998583,
+      "median_peak_bytes": 128327680,
+      "median_cue_error_ms": 390.0
+    },
+    {
+      "reference": "subtitle",
+      "minutes": 30,
+      "engine": "rustcue",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.1514688000006572,
+          "peak_bytes": 36765696,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.16895629999999073,
+          "peak_bytes": 35639296,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.1563834999997198,
+          "peak_bytes": 35721216,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        }
+      ],
+      "median_seconds": 0.1563834999997198,
+      "median_peak_bytes": 35721216,
+      "median_cue_error_ms": 0.0
+    },
+    {
+      "reference": "subtitle",
+      "minutes": 30,
+      "engine": "alass",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.1588757000008627,
+          "peak_bytes": 32415744,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.1493599000004906,
+          "peak_bytes": 37658624,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.17580079999970621,
+          "peak_bytes": 33591296,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        }
+      ],
+      "median_seconds": 0.1588757000008627,
+      "median_peak_bytes": 33591296,
+      "median_cue_error_ms": 0.0
+    },
+    {
+      "reference": "subtitle",
+      "minutes": 30,
+      "engine": "ffsubsync",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.5600434999996651,
+          "peak_bytes": 146989056,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.5858415999991848,
+          "peak_bytes": 146956288,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.5625106999996206,
+          "peak_bytes": 147025920,
+          "median_cue_error_ms": 0.0,
+          "worst_cue_error_ms": 0
+        }
+      ],
+      "median_seconds": 0.5625106999996206,
+      "median_peak_bytes": 146989056,
+      "median_cue_error_ms": 0.0
+    },
+    {
+      "reference": "audio",
+      "minutes": 30,
+      "engine": "rustcue",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.42174270000032266,
+          "peak_bytes": 42205184,
+          "median_cue_error_ms": 383.0,
+          "worst_cue_error_ms": 383
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.4010027000003902,
+          "peak_bytes": 42795008,
+          "median_cue_error_ms": 383.0,
+          "worst_cue_error_ms": 383
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.417765899999722,
+          "peak_bytes": 42201088,
+          "median_cue_error_ms": 383.0,
+          "worst_cue_error_ms": 383
+        }
+      ],
+      "median_seconds": 0.417765899999722,
+      "median_peak_bytes": 42205184,
+      "median_cue_error_ms": 383.0
+    },
+    {
+      "reference": "audio",
+      "minutes": 30,
+      "engine": "alass",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 0.6446009000010235,
+          "peak_bytes": 252112896,
+          "median_cue_error_ms": 383.0,
+          "worst_cue_error_ms": 383
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.6423127999987628,
+          "peak_bytes": 251797504,
+          "median_cue_error_ms": 383.0,
+          "worst_cue_error_ms": 383
+        },
+        {
+          "exit_code": 0,
+          "seconds": 0.6480593000014778,
+          "peak_bytes": 251445248,
+          "median_cue_error_ms": 383.0,
+          "worst_cue_error_ms": 383
+        }
+      ],
+      "median_seconds": 0.6446009000010235,
+      "median_peak_bytes": 251797504,
+      "median_cue_error_ms": 383.0
+    },
+    {
+      "reference": "audio",
+      "minutes": 30,
+      "engine": "ffsubsync",
+      "trials": [
+        {
+          "exit_code": 0,
+          "seconds": 1.7717996000010316,
+          "peak_bytes": 164413440,
+          "median_cue_error_ms": 390.0,
+          "worst_cue_error_ms": 390
+        },
+        {
+          "exit_code": 0,
+          "seconds": 1.8080914999991364,
+          "peak_bytes": 164995072,
+          "median_cue_error_ms": 390.0,
+          "worst_cue_error_ms": 390
+        },
+        {
+          "exit_code": 0,
+          "seconds": 1.7835467999993853,
+          "peak_bytes": 164683776,
+          "median_cue_error_ms": 390.0,
+          "worst_cue_error_ms": 390
+        }
+      ],
+      "median_seconds": 1.7835467999993853,
+      "median_peak_bytes": 164683776,
+      "median_cue_error_ms": 390.0
+    }
+  ]
+}

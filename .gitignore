@@ -6,6 +6,7 @@ target
 *.ass
 *.srt
 *.svg
+!/docs/speed.svg
 data
 *.rs.bk
 videos.list

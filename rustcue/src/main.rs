@@ -225,6 +225,12 @@ fn command() -> Command {
             .help("Trade accuracy for speed (0–1000). Set to 0 for the full search.")
             .allow_negative_numbers(true)
             )
+        // alass 874f02d accepts this legacy option but does not use it.
+        .arg(Arg::new("statistics-required-tag")
+            .short('t')
+            .long("statistics-required-tag")
+            .value_name("TAG")
+            .hide(true))
         .arg(Arg::new("no-split")
             .help("Apply one offset to all cues. Use for a uniform delay or when missing speech causes incorrect splits.")
             .short('l')

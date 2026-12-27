@@ -44,7 +44,7 @@ fn assert_success(output: &Output) {
     assert!(
         output.status.success(),
         "rustcue failed:\n{}{}",
-        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
 }
@@ -1091,4 +1091,56 @@ fn json_errors_are_reported_and_missing_tools_have_their_own_code() {
     let value: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
     assert_eq!(value["exit_code"], 4);
     assert!(!output.exists());
+}
+
+#[test]
+fn alass_callers_options_and_shift_report_work() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_data/rename-baseline");
+    let scratch = Scratch::new("alass-callers");
+    let reference = data.join("reference.srt");
+    let input = data.join("offset.srt");
+    let output = scratch.path("output.srt");
+    // Representative options constructed by AutoSubSync, SubSyncr, arrsubsync,
+    // subsyncarr and Bazarr. All use three positional paths.
+    let options: &[&[&str]] = &[
+        &[],
+        &["-g"],
+        &[
+            "--encoding-inc",
+            "utf-8",
+            "--encoding-ref",
+            "utf-8",
+            "--split-penalty",
+            "7",
+        ],
+        &[
+            "--encoding-inc",
+            "utf-8",
+            "--no-split",
+            "--speed-optimization",
+            "0",
+            "--interval",
+            "2",
+            "--allow-negative-timestamps",
+            "--disable-fps-guessing",
+        ],
+        &["--split-penalty", "10", "--speed-optimization=0"],
+        &["--no-split", "--encoding-inc", "windows-1252"],
+        &["--statistics-required-tag", "example"],
+        &["-t", "example"],
+    ];
+    for args in options {
+        let run = rustcue(&[&reference, &input, &output], args);
+        assert_success(&run);
+        assert!(output.is_file(), "{args:?}");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(
+            combined.contains("shifted block of ") && combined.contains(" by "),
+            "{args:?}: {combined}"
+        );
+    }
 }
