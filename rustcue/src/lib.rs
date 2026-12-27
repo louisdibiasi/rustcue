@@ -353,12 +353,14 @@ impl SubtitleFileHandler {
 
 pub struct VideoFileHandler {
     subparse_timespans: Vec<subparse::timetypes::TimeSpan>,
+    audio_end: Option<TimePoint>,
 }
 
 impl VideoFileHandler {
     pub fn from_cache(timespans: Vec<subparse::timetypes::TimeSpan>) -> VideoFileHandler {
         VideoFileHandler {
             subparse_timespans: timespans,
+            audio_end: None,
         }
     }
 
@@ -366,6 +368,20 @@ impl VideoFileHandler {
         file_path: &Path,
         audio_index: Option<usize>,
         video_decode_progress: impl video_decoder::ProgressHandler,
+    ) -> Result<VideoFileHandler, InputVideoError> {
+        Self::open_video_file_with_mode(
+            file_path,
+            audio_index,
+            video_decode_progress,
+            webrtc_vad::VadMode::Quality,
+        )
+    }
+
+    pub fn open_video_file_with_mode(
+        file_path: &Path,
+        audio_index: Option<usize>,
+        video_decode_progress: impl video_decoder::ProgressHandler,
+        mode: webrtc_vad::VadMode,
     ) -> Result<VideoFileHandler, InputVideoError> {
         use webrtc_vad::*;
 
@@ -398,7 +414,7 @@ impl VideoFileHandler {
         }
 
         let vad_processor = WebRtcFvad {
-            fvad: Vad::new_with_rate(SampleRate::Rate8kHz),
+            fvad: Vad::new_with_rate_and_mode(SampleRate::Rate8kHz, mode),
             vad_buffer: Vec::new(),
         };
 
@@ -413,6 +429,7 @@ impl VideoFileHandler {
                     .with_source(source)
                 })?;
 
+        let audio_end = Some(TimePoint::from_msecs(vad_buffer.len() as i64 * 10));
         let mut voice_segments: Vec<(i64, i64)> = Vec::new();
         let mut voice_segment_start: i64 = 0;
 
@@ -446,7 +463,10 @@ impl VideoFileHandler {
             })
             .collect();
 
-        Ok(VideoFileHandler { subparse_timespans })
+        Ok(VideoFileHandler {
+            subparse_timespans,
+            audio_end,
+        })
     }
 
     pub fn filter_with_min_span_length_ms(&mut self, min_vad_span_length_ms: i64) {
@@ -460,6 +480,10 @@ impl VideoFileHandler {
 
     pub fn timespans(&self) -> &[subparse::timetypes::TimeSpan] {
         self.subparse_timespans.as_slice()
+    }
+
+    pub fn audio_end(&self) -> Option<TimePoint> {
+        self.audio_end
     }
 }
 

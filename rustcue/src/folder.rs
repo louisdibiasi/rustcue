@@ -57,8 +57,15 @@ pub enum Outcome {
     Synced { backup: PathBuf },
     /// The subtitle file already had the right timing and was not touched.
     Unchanged,
+    /// The proposed timing needs review. The file was not touched.
+    NeedsReview(&'static str),
     /// The subtitle file was not touched.
     Failed(anyhow::Error),
+}
+
+pub enum Correction {
+    Apply(Vec<u8>),
+    NeedsReview(&'static str),
 }
 
 /// The files directly inside `folder`, sorted by name.
@@ -197,11 +204,11 @@ fn is_vobsub_image_file(subtitle: &Path, stem: &str, files: &[PathBuf]) -> bool 
 
 /// Fixes every subtitle in the plan. An error, or even a panic, only affects the file it happens in.
 ///
-/// `open_reference` reads a video, `synchronize` returns the new content for a subtitle file.
+/// `open_reference` reads a video, `synchronize` decides whether to write new content.
 pub fn sync_all<Reference>(
     plan: &Plan,
     mut open_reference: impl FnMut(&Path) -> anyhow::Result<Reference>,
-    mut synchronize: impl FnMut(&Path, &Reference, &Path, &[u8]) -> anyhow::Result<Vec<u8>>,
+    mut synchronize: impl FnMut(&Path, &Reference, &Path, &[u8]) -> anyhow::Result<Correction>,
 ) -> Vec<(PathBuf, Outcome)> {
     let mut outcomes = Vec::new();
     for Pair { video, subtitles } in &plan.pairs {
@@ -211,16 +218,16 @@ pub fn sync_all<Reference>(
                 Err(message) => Err(anyhow!("{message}")),
                 Ok(reference) => (|| {
                     let original = read_file_to_bytes(subtitle)?;
-                    let data = without_panic(|| synchronize(video, reference, subtitle, &original))?;
-                    replace_keeping_backup(subtitle, &original, &data)
+                    match without_panic(|| synchronize(video, reference, subtitle, &original))? {
+                        Correction::Apply(data) => Ok(match replace_keeping_backup(subtitle, &original, &data)? {
+                            Some(backup) => Outcome::Synced { backup },
+                            None => Outcome::Unchanged,
+                        }),
+                        Correction::NeedsReview(reason) => Ok(Outcome::NeedsReview(reason)),
+                    }
                 })(),
             };
-            let outcome = match outcome {
-                Ok(Some(backup)) => Outcome::Synced { backup },
-                Ok(None) => Outcome::Unchanged,
-                Err(error) => Outcome::Failed(error),
-            };
-            outcomes.push((subtitle.clone(), outcome));
+            outcomes.push((subtitle.clone(), outcome.unwrap_or_else(Outcome::Failed)));
         }
     }
     outcomes
@@ -559,7 +566,11 @@ mod tests {
         fs::write(folder.join(format!("{stem}.mkv")), "media").unwrap();
         fs::write(&subtitle, "original").unwrap();
         let plan = plan(&list_files(&folder).unwrap());
-        let outcomes = sync_all(&plan, |_| Ok(()), |_, _, _, _| Ok(b"corrected".to_vec()));
+        let outcomes = sync_all(
+            &plan,
+            |_| Ok(()),
+            |_, _, _, _| Ok(Correction::Apply(b"corrected".to_vec())),
+        );
         let [(_, Outcome::Synced { backup })] = outcomes.as_slice() else {
             panic!("unexpected folder outcomes: {outcomes:?}");
         };
@@ -685,10 +696,10 @@ mod tests {
     }
 
     #[test]
-    fn continues_after_errors_and_panics() {
+    fn continues_after_skips_errors_and_panics() {
         let scratch = Scratch::new();
         for name in [
-            "a.mkv", "a.en.srt", "a.de.srt", "a.fr.srt", "b.mkv", "b.srt", "c.mkv", "c.srt",
+            "a.mkv", "a.en.srt", "a.de.srt", "a.fr.srt", "a.es.srt", "b.mkv", "b.srt", "c.mkv", "c.srt",
         ] {
             fs::write(scratch.path(name), "original").unwrap();
         }
@@ -702,7 +713,8 @@ mod tests {
             |_, reference, subtitle, _| match file_name(subtitle).as_str() {
                 "a.de.srt" => Err(anyhow!("broken file")),
                 "a.en.srt" => panic!("expected in this test"),
-                _ => Ok(format!("synced to {reference}").into_bytes()),
+                "a.es.srt" => Ok(Correction::NeedsReview("weak overlap")),
+                _ => Ok(Correction::Apply(format!("synced to {reference}").into_bytes())),
             },
         );
 
@@ -722,7 +734,10 @@ mod tests {
                 ("b.srt", "no audio"),
             ]
         );
-        for untouched in ["a.de.srt", "a.en.srt", "b.srt"] {
+        assert!(outcomes.iter().any(|(path, outcome)| {
+            file_name(path) == "a.es.srt" && matches!(outcome, Outcome::NeedsReview("weak overlap"))
+        }));
+        for untouched in ["a.de.srt", "a.en.srt", "a.es.srt", "b.srt"] {
             assert_eq!(scratch.read(untouched), "original");
             assert!(!scratch.names().contains(&format!("{untouched}.bak")));
         }

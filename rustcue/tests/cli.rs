@@ -795,6 +795,44 @@ fn wav_with_speech(speech: &[(u32, u32)], seconds: u32) -> Vec<u8> {
 
 #[test]
 #[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn missing_late_speech_warns_and_folder_sync_skips_the_file() {
+    let scratch = Scratch::new("missing-late-speech");
+    let voice = scratch.path("voice.mkv");
+    fs::write(&voice, wav_with_speech(&[(5, 8), (12, 16), (21, 24)], 95)).unwrap();
+    let expected = [
+        (5000, 7900),
+        (12_000, 15_900),
+        (21_000, 23_900),
+        (70_000, 73_000),
+        (85_000, 89_000),
+    ];
+    let shifted: Vec<_> = expected.iter().map(|&(a, b)| (a + 3300, b + 3300)).collect();
+    let original = timed_srt(&shifted);
+    let input = scratch.file("voice.srt", &original);
+    let fixed = scratch.path("fixed.srt");
+    let run = rustcue(&[&voice, &input, &fixed], &["-g"]);
+    assert_success(&run);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("warn: low confidence alignment"), "{stderr}");
+    assert!(stderr.contains("--no-split"), "{stderr}");
+    let error = worst_cue_error(&fixed, &expected);
+    assert!(error <= 350, "max cue error: {error} ms");
+    fs::remove_file(fixed).unwrap();
+
+    let run = sync_folder(&scratch.0, None);
+    assert_success(&run);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(stdout.contains("1 skipped"), "{stdout}");
+    assert!(
+        stdout.contains("voice.srt") && stdout.contains("low confidence"),
+        "{stdout}"
+    );
+    assert_eq!(fs::read_to_string(input).unwrap(), original);
+    assert!(!scratch.path("voice.srt.bak").exists());
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
 fn a_cut_in_media_can_look_like_a_framerate_change() {
     let scratch = Scratch::new("media-cut-and-rate");
     let speech = [(5, 10), (13, 24), (60, 67), (69, 83)];

@@ -45,11 +45,17 @@ jobs:
           mkdir package
           cp "target/$TARGET/release/rustcue" LICENSE README.md package/
           tar -czf "$ARCHIVE" -C package rustcue LICENSE README.md
+          mkdir smoke
+          tar -xzf "$ARCHIVE" -C smoke
+          smoke/rustcue --version
       - name: Package Windows binary
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           Compress-Archive -LiteralPath "target/$env:TARGET/release/rustcue.exe", LICENSE, README.md -DestinationPath $env:ARCHIVE
+          Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath smoke
+          & .\smoke\rustcue.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ${{ matrix.target }}

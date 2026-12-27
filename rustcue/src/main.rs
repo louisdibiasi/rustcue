@@ -22,7 +22,8 @@ mod console;
 use clap::{Arg, ArgAction, Command, value_parser};
 use encoding_rs::Encoding;
 use rustcue_core::{
-    TimeDelta as AlgTimeDelta, TimeSpan as AlgTimeSpan, align, align_nosplit, get_timeline_overlap, standard_scoring,
+    TimeDelta as AlgTimeDelta, TimePoint as AlgTimePoint, TimeSpan as AlgTimeSpan, align, align_nosplit,
+    get_timeline_overlap, standard_scoring,
 };
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -33,10 +34,11 @@ use subparse::timetypes::*;
 use subparse::{SubtitleFileInterface, SubtitleFormat};
 
 use rustcue::errors::*;
-use rustcue::folder::Outcome;
+use rustcue::folder::{Correction, Outcome};
 use rustcue::*;
 
 const MAX_SPEED_OPTIMIZATION: f64 = 1000.0;
+const MIN_SPEECH_MS: i64 = 500;
 
 /// Does reading, parsing and nice error handling for a f64 clap parameter.
 fn unpack_clap_number_f64(
@@ -370,7 +372,7 @@ fn prepare_reference_file(path: &Path, args: &Arguments) -> anyhow::Result<Input
     if let InputFileHandler::Subtitle(subtitles) = &ref_file {
         warn_about_guessed_encoding(path, subtitles, "encoding-ref");
     }
-    ref_file.filter_video_with_min_span_length_ms(500);
+    ref_file.filter_video_with_min_span_length_ms(MIN_SPEECH_MS);
     match &ref_file {
         InputFileHandler::Subtitle(_) => anyhow::ensure!(
             ref_file.timespans().iter().any(|span| span.start < span.end),
@@ -427,10 +429,12 @@ fn sync_folder(folder: &Path, args: &Arguments) -> anyhow::Result<()> {
                 SubtitleFileHandler::parse_sub_file(subtitle, original, args.encoding_inc, args.sub_fps_inc)?;
             warn_about_guessed_encoding(subtitle, &inc_file, "encoding-inc");
             let synchronized = synchronize(video, reference, subtitle, inc_file, args)?;
-            Ok(if synchronized.was_in_sync {
-                original.to_vec()
+            Ok(if let Some(reason) = synchronized.review {
+                Correction::NeedsReview(reason)
+            } else if synchronized.was_in_sync {
+                Correction::Apply(original.to_vec())
             } else {
-                synchronized.data
+                Correction::Apply(synchronized.data)
             })
         },
     );
@@ -438,6 +442,7 @@ fn sync_folder(folder: &Path, args: &Arguments) -> anyhow::Result<()> {
     println!();
     println!("Results:");
     let (mut synced, mut unchanged, mut failed) = (0, 0, 0);
+    let mut skipped_count = plan.skipped.len();
     for (subtitle, outcome) in &outcomes {
         match outcome {
             Outcome::Synced { backup } => {
@@ -447,6 +452,10 @@ fn sync_folder(folder: &Path, args: &Arguments) -> anyhow::Result<()> {
             Outcome::Unchanged => {
                 unchanged += 1;
                 println!("  unchanged {}", subtitle.display());
+            }
+            Outcome::NeedsReview(reason) => {
+                skipped_count += 1;
+                println!("  skipped   {}: low confidence ({reason})", subtitle.display());
             }
             Outcome::Failed(error) => {
                 failed += 1;
@@ -458,10 +467,7 @@ fn sync_folder(folder: &Path, args: &Arguments) -> anyhow::Result<()> {
         println!("  skipped   {}: {}", skipped.subtitle.display(), skipped.reason);
     }
     println!();
-    println!(
-        "{synced} synced, {unchanged} unchanged, {failed} failed, {} skipped",
-        plan.skipped.len()
-    );
+    println!("{synced} synced, {unchanged} unchanged, {failed} failed, {skipped_count} skipped");
     println!();
 
     anyhow::ensure!(failed == 0, "{failed} of {} subtitle files failed", outcomes.len());
@@ -537,11 +543,77 @@ struct Synchronized {
     data: Vec<u8>,
     /// Whether the correction is too small to matter.
     was_in_sync: bool,
+    review: Option<&'static str>,
+}
+
+#[derive(Default)]
+struct TimingJumps {
+    count: usize,
+    largest_ms: i64,
+    rewind_ms: i64,
+}
+
+fn timing_jumps(input: &[AlgTimeSpan], deltas: &[AlgTimeDelta], interval: i64) -> TimingJumps {
+    if !has_splits(deltas) {
+        return TimingJumps::default();
+    }
+    let mut starts: Vec<_> = input
+        .iter()
+        .map(|span| span.start())
+        .zip(deltas.iter().copied())
+        .collect();
+    starts.sort_by_key(|&(start, _)| start);
+    let mut jumps = TimingJumps::default();
+    for pair in starts.windows(2) {
+        let [(before, first), (after, second)] = [pair[0], pair[1]];
+        let change_ms = (second - first).as_i64().abs() * interval;
+        if change_ms >= 500 {
+            jumps.count += 1;
+            jumps.largest_ms = jumps.largest_ms.max(change_ms);
+            jumps.rewind_ms = jumps
+                .rewind_ms
+                .max(((before + first) - (after + second)).as_i64() * interval);
+        }
+    }
+    jumps
+}
+
+fn alignment_review(
+    reference: &[AlgTimeSpan],
+    input: &[AlgTimeSpan],
+    deltas: &[AlgTimeDelta],
+    interval: i64,
+) -> Option<&'static str> {
+    let shifted: Vec<_> = input.iter().zip(deltas).map(|(&span, &delta)| span + delta).collect();
+    // A small lead-in can be normal. A cue far before the start of the reference is
+    // stronger evidence of a bad fit, even when repeated speech makes overlap look good.
+    if shifted.iter().any(|span| span.start().as_i64() * interval < -1000) {
+        return Some("the fit moves cues more than one second before the start of the reference");
+    }
+    let duration = get_timeline_overlap(&shifted, &shifted).as_i64();
+    let overlap = get_timeline_overlap(reference, &shifted).as_i64();
+    if 2 * overlap < duration {
+        return Some("less than half of the matched cue time overlaps the reference");
+    }
+    let last_reference = reference.iter().map(|span| span.end()).max()?;
+    let last_cue = shifted.iter().map(|span| span.start()).max()?;
+    if (last_cue - last_reference).as_i64() * interval >= 5000 {
+        return Some("the last cues extend beyond the detected speech or reference cues");
+    }
+    let jumps = timing_jumps(input, deltas, interval);
+    if jumps.rewind_ms > 0 {
+        return Some("timing jumps put cues out of order");
+    }
+    if jumps.largest_ms >= 10_000 || jumps.count >= 4 {
+        return Some("the proposed timing has large or frequent jumps");
+    }
+    None
 }
 
 fn fit_media_timing(
     reference: &[AlgTimeSpan],
     input: &[AlgTimeSpan],
+    audio_end: Option<AlgTimePoint>,
     args: &Arguments,
     progress: impl rustcue_core::ProgressHandler,
 ) -> (Vec<AlgTimeDelta>, f64) {
@@ -554,6 +626,29 @@ fn fit_media_timing(
         progress,
     );
     let (offset, fixed_score) = align_nosplit(reference, input, standard_scoring, NoProgressInfo {});
+    let jumps = timing_jumps(input, &deltas, args.interval);
+    let first = input.iter().zip(&deltas).min_by_key(|(span, _)| span.start());
+    let last = input.iter().map(|span| span.end() + offset).max();
+    let last_speech = reference.iter().map(|span| span.end()).max();
+    // With no speech left to match, a large rewind can reuse audio already matched earlier.
+    // Keep the exact single offset when it agrees with the first block and places cues past
+    // the last detected speech but still within the audio. The confidence check flags that tail.
+    if jumps.largest_ms >= 10_000
+        && first.is_some_and(|(_, &delta)| (delta - offset).as_i64().abs() * args.interval <= 1000)
+        && last
+            .zip(last_speech)
+            .is_some_and(|(cue, speech)| (cue - speech).as_i64() * args.interval >= 5000)
+        && last
+            .zip(audio_end)
+            .is_some_and(|(cue, end)| (cue - end).as_i64() * args.interval <= 1000)
+    {
+        let fixed = vec![offset; input.len()];
+        if speech_overlap(reference, input, &fixed).as_i64() * 100
+            >= speech_overlap(reference, input, &deltas).as_i64() * 85
+        {
+            return (fixed, fixed_score);
+        }
+    }
     // The split search approximates the score curve, even when it returns a single offset.
     // Only replace its result if the exact offset also covers more detected speech.
     if !has_splits(&deltas) || fixed_score >= split_score {
@@ -656,6 +751,10 @@ fn synchronize(
             .collect()
     });
     let input = scaled_timespans.as_deref().unwrap_or(&inc_aligner_timespans);
+    let audio_end = match ref_file {
+        InputFileHandler::Video(video) => video.audio_end().map(|end| timing_to_alg_timepoint(end, args.interval)),
+        InputFileHandler::Subtitle(_) => None,
+    };
 
     let align_start_msg = format!(
         "synchronizing '{}' to reference file '{}'...",
@@ -663,7 +762,7 @@ fn synchronize(
         reference_file_path.display()
     );
 
-    let alg_deltas = if args.no_split_mode {
+    let mut alg_deltas = if args.no_split_mode {
         let (offset, _) = align_nosplit(
             &ref_aligner_timespans,
             input,
@@ -675,14 +774,20 @@ fn synchronize(
         let (deltas, score) = fit_media_timing(
             &ref_aligner_timespans,
             input,
+            audio_end,
             args,
             ProgressInfo::new(1, Some(align_start_msg)),
         );
         if ratio_index.is_some() && has_splits(&deltas) {
             // The rate guess assumes one global offset. A timing jump can look like drift
             // under that assumption, so also test the original rate with splits allowed.
-            let (original_deltas, original_score) =
-                fit_media_timing(&ref_aligner_timespans, &inc_aligner_timespans, args, NoProgressInfo {});
+            let (original_deltas, original_score) = fit_media_timing(
+                &ref_aligner_timespans,
+                &inc_aligner_timespans,
+                audio_end,
+                args,
+                NoProgressInfo {},
+            );
             // Compare the actual speech covered as well as the search scores. The latter can
             // favor a simpler result even when that result leaves more dialogue unsupported.
             if original_score >= score
@@ -710,6 +815,60 @@ fn synchronize(
         .0
     };
     let fps_scaling_factor = ratio_index.map_or(1., |index| ratios[index]);
+    let final_input = if ratio_index.is_some() {
+        input
+    } else {
+        &inc_aligner_timespans
+    };
+    let all_input = has_splits(&alg_deltas).then(|| {
+        timings_to_alg_timespans(inc_file.timespans(), args.interval)
+            .into_iter()
+            .map(|span| span.scaled(fps_scaling_factor))
+            .collect::<Vec<_>>()
+    });
+    let reorders_cues = |deltas: &[AlgTimeDelta]| {
+        all_input.as_ref().is_some_and(|spans| {
+            let spread = line_filter::spread_to_all_lines(deltas, inc_file.timespans(), &inc_mask);
+            timing_jumps(spans, &spread, args.interval).rewind_ms > 0
+        })
+    };
+    if matches!(ref_file, InputFileHandler::Video(_)) && reorders_cues(&alg_deltas) {
+        // Long, nearly continuous speech spans can conceal a bad cut boundary. Retry with a
+        // stricter detector when the proposed cut sends cues backward.
+        let alternate = VideoFileHandler::open_video_file_with_mode(
+            reference_file_path,
+            args.audio_index,
+            ProgressInfo::new(
+                500,
+                Some("Checking speech around ambiguous timing jumps...".to_string()),
+            ),
+            webrtc_vad::VadMode::Aggressive,
+        );
+        if let Ok(mut alternate) = alternate {
+            alternate.filter_with_min_span_length_ms(MIN_SPEECH_MS);
+            let speech = timings_to_alg_timespans(alternate.timespans(), args.interval);
+            if speech.iter().any(|span| span.start() < span.end()) {
+                let (retry, _) = fit_media_timing(&speech, final_input, audio_end, args, NoProgressInfo {});
+                let initial_overlap = speech_overlap(&ref_aligner_timespans, final_input, &alg_deltas).as_i64();
+                let retry_overlap = speech_overlap(&ref_aligner_timespans, final_input, &retry).as_i64();
+                if retry_overlap * 10 >= initial_overlap * 9
+                    && alignment_review(&speech, final_input, &retry, args.interval).is_none()
+                    && alignment_review(&ref_aligner_timespans, final_input, &retry, args.interval).is_none()
+                    && !reorders_cues(&retry)
+                {
+                    alg_deltas = retry;
+                }
+            }
+        }
+    }
+    let review = alignment_review(&ref_aligner_timespans, final_input, &alg_deltas, args.interval)
+        .or_else(|| reorders_cues(&alg_deltas).then_some("timing jumps put cues out of order"));
+    if let Some(reason) = review {
+        eprintln!(
+            "warn: low confidence alignment for '{}': {reason}. Check the result. Try a correctly timed subtitle reference, or use --no-split -g if only a constant delay is expected.",
+            incorrect_file_path.display(),
+        );
+    }
     if args.guess_fps_ratio {
         println!(
             "info: 'reference file FPS/input file FPS' ratio is {}",
@@ -803,7 +962,11 @@ fn synchronize(
         .retime(&corrected_timespans)
         .map_err(|source| TopLevelErrorKind::FailedToGenerateSubtitleData.with_source(source))?;
 
-    Ok(Synchronized { data, was_in_sync })
+    Ok(Synchronized {
+        data,
+        was_in_sync,
+        review,
+    })
 }
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////
@@ -821,5 +984,20 @@ fn main() {
             print_error_chain(error);
             std::process::exit(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn looks_for_cues_that_would_be_clamped_well_before_zero() {
+        let span = |a, b| AlgTimeSpan::new(AlgTimePoint::from(a), AlgTimePoint::from(b));
+        let reference = [span(0_i64, 6000_i64)];
+        let input = [span(100, 3200), span(3100, 4000), span(5500, 6500)];
+
+        assert!(alignment_review(&reference, &input, &[AlgTimeDelta::from_i64(-1500); 3], 1).is_some());
+        assert!(alignment_review(&reference, &input, &[AlgTimeDelta::from_i64(-500); 3], 1).is_none());
     }
 }
