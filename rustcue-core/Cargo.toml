@@ -10,14 +10,5 @@ keywords = ["subtitle", "align", "automatic", "api", "tool"]
 license = "GPL-3.0"
 edition = "2024"
 
-[features]
-default = []
-
-# In nosplit mode, the most expensive operation is sorting of sorted
-# vectors. In runtime analysis, using a heap-sort-like algorithm
-# is more performant than assuming a large unsorted array. In
-# tests it is only half as fast. (1s vs 2s)
-nosplit-heap-sort = []
-
 [dev-dependencies]
 rand = "0.10.5"

@@ -248,8 +248,8 @@ impl DifferentialRatingBufferBuilder {
         assert!(start < end);
 
         DifferentialRatingBufferBuilder {
-            start: start,
-            end: end,
+            start,
+            end,
             buffer: Vec::new(),
         }
     }
@@ -329,7 +329,7 @@ impl DifferentialRatingBuffer {
 
         RatingIterator::<_> {
             start: self.start,
-            iter: iter,
+            iter,
         }
     }
 }
@@ -474,15 +474,12 @@ where
     pub fn append(self, end_point: Point, data: D) -> SegmentIterator<D, impl SI<D>> {
         SegmentIterator::<D, _> {
             start: self.start,
-            iter: self.iter.chain(once(Segment::<D> {
-                end_point: end_point,
-                data: data,
-            })),
+            iter: self.iter.chain(once(Segment::<D> { end_point, data })),
         }
     }
 }
 
-impl<D, I: SFI<D>> FullSegmentIterator<D, I> {
+impl<D, I: FullSegments<D>> FullSegmentIterator<D, I> {
     #[inline]
     pub fn discard_start_times(self) -> SegmentIterator<D, impl SI<D>> {
         SegmentIterator::<D, _> {
@@ -624,17 +621,17 @@ impl<T> PI for T where T: Iterator<Item = OffsetSegment> {}
 pub trait DI: Iterator<Item = DualSegment> {}
 impl<T> DI for T where T: Iterator<Item = DualSegment> {}
 
-pub trait SFI<D>: Iterator<Item = FullSegment<D>> {}
-impl<T, D> SFI<D> for T where T: Iterator<Item = FullSegment<D>> {}
+pub trait FullSegments<D>: Iterator<Item = FullSegment<D>> {}
+impl<T, D> FullSegments<D> for T where T: Iterator<Item = FullSegment<D>> {}
 
-pub trait RFI: Iterator<Item = RatingFullSegment> {}
-impl<T> RFI for T where T: Iterator<Item = RatingFullSegment> {}
+pub trait FullRatings: Iterator<Item = RatingFullSegment> {}
+impl<T> FullRatings for T where T: Iterator<Item = RatingFullSegment> {}
 
-pub trait PFI: Iterator<Item = OffsetFullSegment> {}
-impl<T> PFI for T where T: Iterator<Item = OffsetFullSegment> {}
+pub trait FullOffsets: Iterator<Item = OffsetFullSegment> {}
+impl<T> FullOffsets for T where T: Iterator<Item = OffsetFullSegment> {}
 
-pub trait DFI: Iterator<Item = DualFullSegment> {}
-impl<T> DFI for T where T: Iterator<Item = DualFullSegment> {}
+pub trait FullDualSegments: Iterator<Item = DualFullSegment> {}
+impl<T> FullDualSegments for T where T: Iterator<Item = DualFullSegment> {}
 
 pub type DualIterator<I> = SegmentIterator<DualInfo, I>;
 impl<I: DI> DualIterator<I> {
@@ -647,7 +644,10 @@ impl<I: DI> DualIterator<I> {
     }
 
     #[inline]
-    pub fn add_ratings_from(mut self, mut iter2: RatingIterator<impl RI>) -> DualFullSegmentIterator<impl DFI> {
+    pub fn add_ratings_from(
+        mut self,
+        mut iter2: RatingIterator<impl RI>,
+    ) -> DualFullSegmentIterator<impl FullDualSegments> {
         assert!(self.start == iter2.start);
 
         let start = self.start;
@@ -663,11 +663,11 @@ impl<I: DI> DualIterator<I> {
             .expect("Second iterator should have at least one element");
 
         DualFullSegmentIterator::<_> {
-            start: start,
+            start,
             iter: RatingAdderIterator2::<_, _> {
                 segment_start: start,
-                dual_seg1: dual_seg1,
-                dual_seg2: dual_seg2,
+                dual_seg1,
+                dual_seg2,
                 input_iter1: self.iter,
                 input_iter2: iter2.iter,
                 finished: false,
@@ -732,7 +732,7 @@ impl<I: DI> DualIterator<I> {
     }
 
     #[inline]
-    pub fn simplify(mut self) -> DualFullSegmentIterator<impl DFI> {
+    pub fn simplify(mut self) -> DualFullSegmentIterator<impl FullDualSegments> {
         DualFullSegmentIterator {
             start: self.start,
             iter: DualSimplifyIterator {
@@ -783,7 +783,7 @@ impl<I: RI> RatingIterator<I> {
                     rating: Rating::zero(),
                     delta: RatingDelta::zero(),
                 }),
-                end_point: end_point,
+                end_point,
             },
         }
     }
@@ -870,7 +870,7 @@ impl<T, I: SI<T>> Iterator for ExtendToIterator<T, I> {
 
 struct LeftToRightMaximumIterator<I>
 where
-    I: DFI,
+    I: FullDualSegments,
 {
     input_iter: I,
 
@@ -882,7 +882,7 @@ where
     stored_segment: Option<DualFullSegment>,
 }
 
-impl<I: DFI> LeftToRightMaximumIterator<I> {
+impl<I: FullDualSegments> LeftToRightMaximumIterator<I> {
     #[inline]
     fn new(i: I, start: Point) -> LeftToRightMaximumIterator<I> {
         LeftToRightMaximumIterator::<I> {
@@ -904,13 +904,13 @@ impl<I: DFI> LeftToRightMaximumIterator<I> {
     #[inline]
     fn constant_segment(&self, span: PointSpan) -> DualFullSegment {
         DualFullSegment {
-            span: span,
+            span,
             data: self.constant_dual_info(),
         }
     }
 }
 
-impl<I: DFI> Iterator for LeftToRightMaximumIterator<I> {
+impl<I: FullDualSegments> Iterator for LeftToRightMaximumIterator<I> {
     type Item = DualFullSegment;
 
     #[inline] // XXX: is this really faster?
@@ -923,9 +923,9 @@ impl<I: DFI> Iterator for LeftToRightMaximumIterator<I> {
         // TODO: unify segments when possible
         let segment: DualFullSegment;
 
-        match self.input_iter.next() {
-            None => return None,
-            Some(_segment) => segment = _segment,
+        {
+            let _segment = self.input_iter.next()?;
+            segment = _segment
         }
 
         let segment_start_rating = segment.start_rating();
@@ -935,18 +935,18 @@ impl<I: DFI> Iterator for LeftToRightMaximumIterator<I> {
         let end_offset = segment.data.offset_info.end_offset(segment.span.len());
 
         if segment_start_rating <= self.current_best_rating && segment_end_rating <= self.current_best_rating {
-            return Some(self.constant_segment(segment.span));
+            Some(self.constant_segment(segment.span))
         } else if segment_start_rating >= self.current_best_rating {
             if segment_start_rating >= segment_end_rating {
                 self.current_best_rating = segment_start_rating;
                 self.current_best_timepoint = start_offset;
 
-                return Some(self.constant_segment(segment.span));
+                Some(self.constant_segment(segment.span))
             } else {
                 self.current_best_rating = segment_end_rating;
                 self.current_best_timepoint = end_offset;
 
-                return Some(segment);
+                Some(segment)
             }
         } else {
             /* implicit:
@@ -988,7 +988,7 @@ impl<I: DFI> Iterator for LeftToRightMaximumIterator<I> {
             };
 
             self.stored_segment = Some(segment2);
-            return Some(segment1);
+            Some(segment1)
         }
     }
 }
@@ -1038,14 +1038,13 @@ impl OffsetBuffer {
 
     #[inline]
     pub fn end_offset(&self) -> Offset {
-        assert!(self.buffer.len() > 0);
+        assert!(!self.buffer.is_empty());
 
-        let segment_start: Point;
-        if self.buffer.len() == 1 {
-            segment_start = self.start;
+        let segment_start: Point = if self.buffer.len() == 1 {
+            self.start
         } else {
-            segment_start = self.buffer[self.buffer.len() - 2].end_point;
-        }
+            self.buffer[self.buffer.len() - 2].end_point
+        };
 
         let last_segment = *self.buffer.last().unwrap();
         last_segment.data.end_offset(last_segment.end_point - segment_start)
@@ -1142,9 +1141,9 @@ pub struct SeparateDualBuffer {
 }
 
 pub type DualFullSegmentIterator<I> = FullSegmentIterator<DualInfo, I>; // TODO: rename to DualFullIterator
-impl<I: DFI> DualFullSegmentIterator<I> {
+impl<I: FullDualSegments> DualFullSegmentIterator<I> {
     #[inline]
-    pub fn left_to_right_maximum(self) -> DualFullSegmentIterator<impl DFI> {
+    pub fn left_to_right_maximum(self) -> DualFullSegmentIterator<impl FullDualSegments> {
         DualFullSegmentIterator::<_> {
             start: self.start,
             iter: LeftToRightMaximumIterator::<_>::new(self.iter, self.start),
@@ -1332,7 +1331,7 @@ impl<I1: DI, I2: DI> Iterator for CombinedMaximumDualIterator<I1, I2> {
 pub fn combined_maximum_of_dual_iterators<I1: DI, I2: DI>(
     mut iter1: DualIterator<I1>,
     mut iter2: DualIterator<I2>,
-) -> DualFullSegmentIterator<impl DFI> {
+) -> DualFullSegmentIterator<impl FullDualSegments> {
     assert!(iter1.start == iter2.start);
     let start = iter1.start;
 
@@ -1346,12 +1345,12 @@ pub fn combined_maximum_of_dual_iterators<I1: DI, I2: DI>(
         .expect("Second iterator should have at least one element");
 
     DualFullSegmentIterator::<_> {
-        start: start,
+        start,
         iter: CombinedMaximumDualIterator::<_, _> {
             stored_segment: None,
             segment_start: start,
-            dual_seg1: dual_seg1,
-            dual_seg2: dual_seg2,
+            dual_seg1,
+            dual_seg2,
             input_iter1: iter1.iter,
             input_iter2: iter2.iter,
             finished: false,
@@ -1360,12 +1359,12 @@ pub fn combined_maximum_of_dual_iterators<I1: DI, I2: DI>(
 }
 
 pub type RatingFullIterator<I> = FullSegmentIterator<RatingInfo, I>;
-impl<I: RFI> RatingFullIterator<I> {
+impl<I: FullRatings> RatingFullIterator<I> {
     #[inline]
     pub fn annotate_with_offset_info(
         self,
         offset_generate: impl Fn(/* segment_start */ Point) -> Offset,
-    ) -> DualFullSegmentIterator<impl DFI> {
+    ) -> DualFullSegmentIterator<impl FullDualSegments> {
         DualFullSegmentIterator::<_> {
             start: self.start,
             iter: self.iter.map(
@@ -1535,7 +1534,7 @@ impl<I1: RI, I2: RI> Iterator for RatingAdderIterator<I1, I2> {
 /*pub fn add_rating_iterators(
     mut iter1: RatingIterator<impl RI>,
     mut iter2: RatingIterator<impl RI>,
-) -> RatingFullIterator<impl RFI> {
+) -> RatingFullIterator<impl FullRatings> {
     assert!(iter1.start == iter2.start);
     let start = iter1.start;
     //println!("ADDER segment start {}", start);
@@ -1761,8 +1760,6 @@ impl<I: PushIterator<Item = RatingFullSegment>> AggressiveSimplifyRatingPushIter
         pivot: Point,
         max_diff: RatingDelta,
     ) -> Interval {
-        use std::f64;
-
         if target == pivot {
             return (f64::NEG_INFINITY, f64::INFINITY);
         }
@@ -1798,11 +1795,11 @@ impl<I: PushIterator<Item = RatingFullSegment>> AggressiveSimplifyRatingPushIter
             max_diff,
         );
 
-        return Self::intersect_intervals(interval1, interval2);
+        Self::intersect_intervals(interval1, interval2)
     }
 
     fn intersect_intervals(a: Interval, b: Interval) -> Interval {
-        return (f64::max(a.0, b.0), f64::min(a.1, b.1));
+        (f64::max(a.0, b.0), f64::min(a.1, b.1))
     }
 
     fn create_segment(&self, seg: RatingFullSegment) -> AggressiveSimplifySegmentData {
@@ -1810,8 +1807,8 @@ impl<I: PushIterator<Item = RatingFullSegment>> AggressiveSimplifyRatingPushIter
         let pivot_rating = seg.data.get_at(pivot - seg.span.start);
 
         AggressiveSimplifySegmentData {
-            seg: seg,
-            pivot: pivot,
+            seg,
+            pivot,
             offset_interval: Self::get_min_max_offset_for_segment(seg, pivot_rating, pivot, self.epsilon),
         }
     }
@@ -1882,9 +1879,9 @@ where
 {
     AggressiveSimplifyRatingPushIterator {
         current_segment: None,
-        epsilon: epsilon,
-        start: start,
-        iter: iter,
+        epsilon,
+        start,
+        iter,
     }
 }
 
@@ -1941,8 +1938,8 @@ where
 {
     SimplifyOffsetPushIterator {
         current_segment: None,
-        start: start,
-        iter: iter,
+        start,
+        iter,
     }
 }
 
@@ -1997,8 +1994,8 @@ where
 {
     SimplifyRatingPushIterator {
         current_segment: None,
-        start: start,
-        iter: iter,
+        start,
+        iter,
     }
 }
 
@@ -2109,8 +2106,8 @@ where
     I: PushIterator<Item = B>,
 {
     MapPushIterator {
-        iter: iter,
-        f: f,
+        iter,
+        f,
         _marker: Default::default(),
     }
 }

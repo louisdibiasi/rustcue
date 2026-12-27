@@ -95,7 +95,7 @@ pub fn align_nosplit(
     progress_handler.inc();
     progress_handler.finish();
 
-    return (delta, score.as_readable_f64());
+    (delta, score.score_as_f64())
 }
 
 /// Matches an `incorrect` subtitle list to a `reference` subtitle list.
@@ -125,8 +125,8 @@ pub fn align(
     score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
     progress_handler: impl ProgressHandler,
 ) -> (Vec<TimeDelta>, f64) {
-    let (list_nonoverlapping, list_indices) = prepare_time_spans(&list);
-    let (ref_nonoverlapping, _) = prepare_time_spans(&reference);
+    let (list_nonoverlapping, list_indices) = prepare_time_spans(list);
+    let (ref_nonoverlapping, _) = prepare_time_spans(reference);
 
     if list_nonoverlapping.is_empty() || ref_nonoverlapping.is_empty() {
         return (vec![TimeDelta::zero(); list.len()], 0.);
@@ -147,7 +147,7 @@ pub fn align(
     // get deltas for overlapping timspan-list
     (
         list_indices.into_iter().map(|i| deltas[i]).collect(),
-        score.as_readable_f64(),
+        score.score_as_f64(),
     )
 }
 
@@ -174,7 +174,7 @@ pub fn get_split_rating(
             .count(),
     );
 
-    total_rating.as_readable_f64()
+    total_rating.score_as_f64()
 }
 
 /// Calculate the no-split score (see thesis in repository of source code).
@@ -183,7 +183,7 @@ pub fn get_nosplit_score(
     in_spans: impl Iterator<Item = TimeSpan>,
     score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
 ) -> Score {
-    get_nosplit_rating_iter(ref_spans, in_spans, score_fn).as_readable_f64()
+    get_nosplit_rating_iter(ref_spans, in_spans, score_fn).score_as_f64()
 }
 
 fn get_nosplit_rating_iter(
@@ -231,7 +231,7 @@ fn get_nosplit_rating_iter(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{prepare_time_spans, TimePoint};
+    use crate::{TimePoint, prepare_time_spans};
     use rand::Rng;
 
     /// Some special time span sequences.
@@ -276,7 +276,7 @@ mod tests {
     pub fn get_test_time_spans() -> Vec<Vec<TimeSpan>> {
         (0..1000)
             .map(|_| generate_random_time_spans())
-            .chain(predefined_time_spans().into_iter())
+            .chain(predefined_time_spans())
             .collect()
     }
 

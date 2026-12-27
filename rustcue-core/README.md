@@ -1,22 +1,5 @@
-# alass-core
+# rustcue-core
 
-This Rust library contains the core algorithm for `alass`, the "Automatic Language-Agnostic Subtitle Sychronization" tool. If you want to go to the command line tool instead, please click [here](https://github.com/kaegi/alass).
+This crate contains the subtitle alignment algorithm from kaegi's alass. It works with timed spans from subtitles or speech detection.
 
-
-## How to use the library
-Add this to your `Cargo.toml`:
-
-```toml
-[dependencies]
-alass-core = "2.0.0"
-```
-
-The library only contains one function that takes two sequences of time spans and returns the offsets to get the best possible alignment.
-
-[Documentation](https://docs.rs/alass-core)
-
-[Crates.io](https://crates.io/crates/alass-core)
-
-### Documentaion
-
-For much more information, please see the workspace information [here](https://github.com/kaegi/alass).
+`align_nosplit` finds a single offset. `align` can apply different offsets to different spans. See the [workspace README](../README.md) for the command-line tool or run `cargo doc --locked -p rustcue-core --open` for the library API.

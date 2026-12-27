@@ -34,13 +34,15 @@ If `ffmpeg` and `ffprobe` are not on your PATH, set `RUSTCUE_FFMPEG_PATH` and `R
 rustcue movie.mkv movie.srt movie.fixed.srt
 ```
 
-The order is: video, subtitle to fix, output file. In place of the video you can give a subtitle file with the right timing:
+The arguments are the reference, the subtitle to fix, and the output path. The reference can also be an audio file or a subtitle file with the right timing.
 
 ```
 rustcue english.srt german.srt german.fixed.srt
 ```
 
-It reads and writes `.srt`, `.ass`, `.ssa`, `.idx` and MicroDVD `.sub` files. The output has the same format as the input, and text is always written as UTF-8.
+It reads and writes `.srt`, `.ass`, `.ssa`, VobSub `.idx` and MicroDVD `.sub` files. It keeps the source encoding, styling and line endings. When rustcue repairs malformed SRT separators, it can also change the whitespace between cues or add a missing cue number.
+
+VobSub images live in a separate binary `.sub` file. Retiming changes only the `.idx`. If you give the output a new name, copy the original binary `.sub` next to it with the new basename. The `.idx` stores start times only, so alignment against a reference with different cue durations can be less accurate.
 
 ## Fix a folder
 
@@ -50,7 +52,9 @@ rustcue --folder "D:\Shows\Season 1"
 
 Each subtitle is matched with the video of the same name. A language may follow the name, so `Show.S01E01.en.srt` goes with `Show.S01E01.mkv`. If a match is unclear, the file is skipped and you are told why. Subfolders are not searched.
 
-The subtitle is replaced, and the old version is kept next to it as `Show.S01E01.en.srt.bak`. Backups are never overwritten. If another program saves the subtitle at the same moment, rustcue keeps that version and reports the file as failed.
+The subtitle is replaced, and the old version is kept next to it as `Show.S01E01.en.srt.bak`. Later backups use `.bak2`, `.bak3` and so on. If another program saves a new file to the subtitle path during replacement, rustcue keeps that file and reports a conflict. Close subtitle editors before a batch run, especially if they write through open files.
+
+If rustcue is stopped between backing up a subtitle and installing its replacement, the subtitle may be present only as a backup. Copy the relevant backup to the original filename before rerunning.
 
 A file is left alone if every cue start and end would move by at most 110 ms. In tests with generated speech, a second pass still moved cues by up to 102 ms before this skip was applied. To apply a smaller correction, fix that file on its own.
 
@@ -65,13 +69,15 @@ A file is left alone if every cue start and end would move by at most 110 ms. In
 | `--match-all-lines` | Also use lyrics, sound descriptions and signs for matching |
 | `--encoding-inc <name>` | Encoding of the subtitle to fix, such as `windows-1251` |
 | `--encoding-ref <name>` | Encoding of the reference subtitle |
-| `--index <number>` | Which audio stream of the video to use |
+| `--index <stream>` | Absolute FFprobe stream index. By default, rustcue uses the audio track with the fewest channels. Run `ffprobe -v error -show_entries stream=index,codec_type,channels movie.mkv` to list them. |
 | `-i`, `--interval <ms>` | Smallest time step. Default 1; larger is faster and less exact |
-| `-O`, `--speed-optimization <number>` | Trade accuracy for speed. Default 1; 0 turns it off |
+| `-O`, `--speed-optimization <0-1000>` | Trade accuracy for speed. Default 1. Set to 0 for the full search. |
 | `-n`, `--allow-negative-timestamps` | Write times before 0 instead of moving those lines to the start |
-| `--sub-fps-inc`, `--sub-fps-ref <fps>` | Framerate for MicroDVD `.sub` files. Default 30 |
+| `--sub-fps-inc <fps>`, `--sub-fps-ref <fps>` | Framerate for MicroDVD `.sub` files. Default 30. Pass the file's rate explicitly if it differs, including when it has an FPS header. |
 
 `rustcue --help` has the details.
+
+The reference encoding and MicroDVD frame rate apply to subtitle references. Folder mode always uses video references. `--split-penalty` applies when splits are enabled.
 
 ## Limits
 
@@ -79,6 +85,7 @@ A file is left alone if every cue start and end would move by at most 110 ms. In
 - **Framerate guessing.** Rustcue keeps the original rate unless changing it gives a clear gain in overlap or brings consistently timed cue starts into closer agreement. Use `-g` to turn off guessing.
 - **Brackets.** Lines that are entirely in brackets are taken as sound descriptions and not used for matching, unless more than three follow each other. If your file puts spoken lines in brackets and the result is wrong, use `--match-all-lines`.
 - **Encodings.** Older subtitle files do not say which encoding they use, so rustcue has to guess, and it warns you when it does. If letters come out wrong, use `--encoding-inc`.
+- **Input size.** rustcue accepts subtitle files up to 64 MiB and text timestamps within seven days of zero.
 
 ## Measurements
 
@@ -97,4 +104,4 @@ In an earlier benchmark on two generated WAV files with 28 lines each, rustcue t
 
 GPL-3.0, the same as alass. See [LICENSE](LICENSE).
 
-kaegi describes the algorithm in a [thesis](documentation/thesis.pdf) and in [slides](documentation/slides.pdf).
+kaegi describes the algorithm in a [thesis](https://github.com/kaegi/alass/blob/master/documentation/thesis.pdf) and in [slides](https://github.com/kaegi/alass/blob/master/documentation/slides.pdf).

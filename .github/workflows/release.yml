@@ -24,6 +24,8 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       ARCHIVE: rustcue-${{ github.ref_name }}-${{ matrix.target }}.${{ matrix.extension }}
+      # Keep the Windows executable independent of a separately installed MSVC runtime.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:

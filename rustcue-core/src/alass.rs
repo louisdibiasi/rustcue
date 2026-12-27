@@ -17,8 +17,8 @@
 
 use crate::rating_type::{Rating, RatingDelta, RatingDeltaDelta, RatingDeltaExt, RatingExt};
 use crate::segments::{
-    combined_maximum_of_dual_iterators, DifferentialRatingBufferBuilder, OffsetBuffer, RatingBuffer, RatingIterator,
-    RatingSegment, SeparateDualBuffer,
+    DifferentialRatingBufferBuilder, OffsetBuffer, RatingBuffer, RatingIterator, RatingSegment, SeparateDualBuffer,
+    combined_maximum_of_dual_iterators,
 };
 use crate::time_types::{TimeDelta, TimePoint, TimeSpan};
 
@@ -52,8 +52,8 @@ pub struct Aligner;
 
 impl Aligner {
     pub fn get_offsets_bounds(ref_spans: &[TimeSpan], in_spans: &[TimeSpan]) -> (TimeDelta, TimeDelta) {
-        assert!(ref_spans.len() > 0);
-        assert!(in_spans.len() > 0);
+        assert!(!ref_spans.is_empty());
+        assert!(!in_spans.is_empty());
 
         let in_start: TimePoint = (*in_spans.first().unwrap()).start();
         let in_end: TimePoint = (*in_spans.last().unwrap()).end();
@@ -88,8 +88,8 @@ impl Aligner {
                 #[inline(always)]
                 fn accum(d: &mut [RatingDeltaDelta], idx: TimeDelta, x: RatingDeltaDelta, sigma_min: TimeDelta) {
                     let idx: usize = (idx - sigma_min).as_i64().try_into().unwrap();
-                    d[idx] = d[idx] + x;
-                };
+                    d[idx] += x;
+                }
 
                 accum(
                     &mut deltas,
@@ -147,9 +147,9 @@ impl Aligner {
             (self.list.len() * self.reference.len() * 4) as f64 / len as f64 * 100.0
         );*/
 
-        assert!(Rating::is_zero(rating));
+        assert!(rating.is_zero_score());
 
-        return (maximum.1, maximum.0);
+        (maximum.1, maximum.0)
     }
 
     pub fn align_constant_delta(
@@ -182,10 +182,7 @@ impl Aligner {
 
         impl DeltaCorrect {
             fn new(rating: RatingDeltaDelta, time: TimeDelta) -> DeltaCorrect {
-                DeltaCorrect {
-                    rating: rating,
-                    time: time,
-                }
+                DeltaCorrect { rating, time }
             }
         }
 
@@ -200,22 +197,21 @@ impl Aligner {
             let mut down_ordered_delta_corrects: OrderedDeltaCorrect = OrderedDeltaCorrect::new();
 
             for reference_ts in ref_spans {
-                let rise_time;
-                let up_time;
-                let fall_time;
-                let down_time;
-
-                if incorrect_ts.len() < reference_ts.len() {
-                    rise_time = reference_ts.start() - incorrect_ts.len();
-                    up_time = reference_ts.start();
-                    fall_time = reference_ts.end() - incorrect_ts.len();
-                    down_time = reference_ts.end();
+                let (rise_time, up_time, fall_time, down_time) = if incorrect_ts.len() < reference_ts.len() {
+                    (
+                        reference_ts.start() - incorrect_ts.len(),
+                        reference_ts.start(),
+                        reference_ts.end() - incorrect_ts.len(),
+                        reference_ts.end(),
+                    )
                 } else {
-                    rise_time = reference_ts.start() - incorrect_ts.len();
-                    up_time = reference_ts.end() - incorrect_ts.len();
-                    fall_time = reference_ts.start();
-                    down_time = reference_ts.end();
-                }
+                    (
+                        reference_ts.start() - incorrect_ts.len(),
+                        reference_ts.end() - incorrect_ts.len(),
+                        reference_ts.start(),
+                        reference_ts.end(),
+                    )
+                };
 
                 let rating_delta_delta: RatingDeltaDelta =
                     RatingDelta::compute_rating_delta(incorrect_ts.len(), reference_ts.len(), score_fn);
@@ -235,100 +231,10 @@ impl Aligner {
             delta_corrects.push(down_ordered_delta_corrects);
         }
 
-        // test if all delta correct arrays are sorted (should be true)
-        /*for dc in &delta_corrects {
-            for (a, b) in dc.iter().zip(dc.iter().skip(1)) {
-                assert!(a.time < b.time);
-            }
-        }
-        println!("b");*/
-
-        // we now have "4 * len(incorrect_list)" sorted arrays with each "4 * len(reference_list)" elements
-        //  -> sort with max heap (pop from end)
-
-        // in heap sort implementation, the delta corrects are sorted descending by time, in the "simple" sort ascending
-        let mut all_delta_corrects: Vec<DeltaCorrect>;
-        let sorted_delta_corrects_iter; // : impl Iter<DeltaCorrect>
-        let first_delta_correct: DeltaCorrect;
-
-        #[cfg(not(feature = "nosplit-heap-sort"))]
-        {
-            all_delta_corrects = delta_corrects.into_iter().flat_map(|dc| dc).collect();
-            all_delta_corrects.sort_unstable_by_key(|dc| dc.time);
-
-            first_delta_correct = all_delta_corrects
-                .first()
-                .cloned()
-                .expect("delta corrects should have at least one element");
-
-            sorted_delta_corrects_iter = all_delta_corrects.iter();
-        }
-
-        #[cfg(feature = "nosplit-heap-sort")]
-        {
-            use std::cmp::Ordering;
-            use std::collections::BinaryHeap;
-
-            #[derive(PartialEq, Eq)]
-            struct MaxHeapInfo {
-                heap_id: usize,
-                data: DeltaCorrect,
-            }
-
-            impl Ord for MaxHeapInfo {
-                fn cmp(&self, other: &MaxHeapInfo) -> Ordering {
-                    TimeDelta::cmp(&self.data.time, &other.data.time)
-                }
-            }
-
-            impl PartialOrd for MaxHeapInfo {
-                fn partial_cmp(&self, other: &MaxHeapInfo) -> Option<Ordering> {
-                    Some(self.cmp(other))
-                }
-            }
-
-            let mut heap = BinaryHeap::new();
-
-            for (heap_id, data) in delta_corrects.iter_mut().enumerate() {
-                let last_elem: DeltaCorrect = data
-                    .pop()
-                    .expect("at least one element should be in every delta correct list");
-                heap.push(MaxHeapInfo {
-                    heap_id: heap_id,
-                    data: last_elem,
-                });
-            }
-
-            all_delta_corrects = Vec::with_capacity(4 * self.list.len() * self.reference.len());
-
-            loop {
-                let max_heap_elem: MaxHeapInfo;
-
-                match heap.pop() {
-                    Some(x) => max_heap_elem = x,
-
-                    // are all vectors empty?
-                    None => break,
-                }
-
-                all_delta_corrects.push(max_heap_elem.data);
-
-                if let Some(new_delta_correct) = delta_corrects[max_heap_elem.heap_id].pop() {
-                    heap.push(MaxHeapInfo {
-                        heap_id: max_heap_elem.heap_id,
-                        data: new_delta_correct,
-                    });
-                }
-            }
-
-            assert!(all_delta_corrects.len() == 4 * self.list.len() * self.reference.len());
-            sorted_delta_corrects_iter = all_delta_corrects.iter().rev();
-
-            first_delta_correct = all_delta_corrects
-                .last()
-                .cloned()
-                .expect("delta corrects should have at least one element");
-        }
+        let mut all_delta_corrects: Vec<_> = delta_corrects.into_iter().flatten().collect();
+        all_delta_corrects.sort_unstable_by_key(|dc| dc.time);
+        let first_delta_correct = all_delta_corrects.first().expect("delta corrects cannot be empty");
+        let sorted_delta_corrects_iter = all_delta_corrects.iter();
 
         // compute maximum rating
         let mut delta: RatingDelta = RatingDelta::zero();
@@ -339,23 +245,16 @@ impl Aligner {
             .zip(sorted_delta_corrects_iter.skip(1))
         {
             //println!("rating: {}", rating);
-            delta = delta + delta_correct.rating;
+            delta += delta_correct.rating;
             rating = Rating::add_mul(rating, delta, next_delta_correct.time - delta_correct.time);
             if rating > maximum.0 {
                 maximum = (rating, next_delta_correct.time);
             }
         }
 
-        assert!(Rating::is_zero(rating));
+        assert!(rating.is_zero_score());
 
-        return (maximum.1, maximum.0);
-    }
-
-    #[cfg(feature = "statistics")]
-    pub fn do_statistics(&self, f: impl Fn(&mut Statistics) -> std::io::Result<()>) {
-        if let Some(statistics) = &self.statistics {
-            f(&mut statistics.borrow_mut()).expect("failed to write statistics");
-        }
+        (maximum.1, maximum.0)
     }
 
     pub fn align_with_splits(
@@ -372,8 +271,8 @@ impl Aligner {
         // values between `[0, max_rating]` are interesting) we multiply by
         // `min(list.len(), reference.len())`.
 
-        assert!(in_spans.len() > 0);
-        assert!(ref_spans.len() > 0);
+        assert!(!in_spans.is_empty());
+        assert!(!ref_spans.is_empty());
 
         progress_handler.init(in_spans.len() as i64);
 
@@ -495,7 +394,6 @@ impl Aligner {
     ///
     /// This function has O(n) runtime, where n is the number of spans in the
     /// reference list.
-
     fn single_span_ratings(
         ref_spans: &[TimeSpan],
         in_span: TimeSpan,
@@ -530,8 +428,8 @@ impl Aligner {
         for (i, &ref_span) in ref_spans.iter().enumerate() {
             let rise_delta = RatingDelta::compute_rating_delta(ref_span.len(), in_span.len(), score_fn);
 
-            timepoints[0 * len + i] = Some((ref_span.start() - in_span.end(), rise_delta));
-            timepoints[1 * len + i] = Some((ref_span.end() - in_span.end(), -rise_delta));
+            timepoints[i] = Some((ref_span.start() - in_span.end(), rise_delta));
+            timepoints[len + i] = Some((ref_span.end() - in_span.end(), -rise_delta));
             timepoints[2 * len + i] = Some((ref_span.start() - in_span.start(), -rise_delta));
             timepoints[3 * len + i] = Some((ref_span.end() - in_span.start(), rise_delta));
         }
@@ -553,28 +451,28 @@ impl Aligner {
                 if bi == b.len() {
                     while ai < a.len() {
                         result.push(a[ai]);
-                        ai = ai + 1;
+                        ai += 1;
                     }
                     return result;
                 }
                 if ai == a.len() {
                     while bi < b.len() {
                         result.push(b[bi]);
-                        bi = bi + 1;
+                        bi += 1;
                     }
                     return result;
                 }
                 if a[ai].0 <= b[bi].0 {
                     result.push(a[ai]);
-                    ai = ai + 1;
+                    ai += 1;
                 } else {
                     result.push(b[bi]);
-                    bi = bi + 1;
+                    bi += 1;
                 }
             }
         }
 
-        let x = merge(&timepoints[len * 0..len * 1], &timepoints[len * 1..len * 2]);
+        let x = merge(&timepoints[..len], &timepoints[len..len * 2]);
         let y = merge(&timepoints[len * 2..len * 3], &timepoints[len * 3..len * 4]);
 
         let timepoints = merge(&x, &y);
@@ -651,7 +549,7 @@ mod tests {
                         .into_iter()
                         .last()
                         .unwrap();
-                assert!(Rating::is_zero(last.end_rating()));
+                assert!(last.end_rating().is_zero_score());
                 //assert_eq!(dbg!(last.data.delta), RatingDelta::zero());
             }
         }
