@@ -1,152 +1,98 @@
-# Introduction
+# rustcue
 
-`alass` is a command line tool to synchronize subtitles to movies.
+rustcue fixes subtitles that are out of sync. It listens for speech in a video, or reads a second subtitle file that is already right, and moves your lines to match.
 
-It can automatically correct
+It can correct:
 
- - constant offsets
- - splits due to advertisement breaks, directors cut, ...
- - different framerates
+- a constant delay
+- jumps, for example where commercials or scenes were cut
+- a different framerate
 
-The alignment process is not only fast and
-accurate, but also language-agnostic. This means
-you can align subtitles to movies in different
-languages.
+It only looks at when people speak, so the subtitles and the video can be in different languages.
 
-`alass` stands for  "Automatic Language-Agnostic Subtitle Synchronization". The theory and algorithms
-are documented in my [bachelor's thesis](documentation/thesis.pdf)
-and summarized in my [bachelor's presentation](documentation/slides.pdf).
+rustcue is a fork of [alass](https://github.com/kaegi/alass) 2.0.0 by kaegi. The alignment algorithm is kaegi's work.
 
+## Install
 
-## Executable for Windows (64-bit)
+If you have a release archive, unpack it and run the `rustcue` program inside. To build it yourself you need [Rust](https://www.rust-lang.org/tools/install) and a C compiler. In this folder, run:
 
-Get the latest executable from [here](https://github.com/kaegi/alass/releases)! Just download and extract the archive. The file `alass.bat` is the command line tool.
-
-## Executable for Linux (64-bit)
-
-Get the latest executable from [here](https://github.com/kaegi/alass/releases)! To run the executable, `ffmpeg` and
-`ffprobe` have to be installed.
-You can change their paths with the environment variables
-`ALASS_FFMPEG_PATH` (default `ffmpeg`) and `ALASS_FFPROBE_PATH` (default `ffprobe`). 
-
-## Usage
-
-The most basic command is:
-
-```bash
-$ alass movie.mp4 incorrect_subtitle.srt output.srt
+```
+cargo install --locked --path rustcue
 ```
 
-You can also use `alass` to align the incorrect subtitle to a different subtitle:
+To read video or audio you also need FFmpeg:
 
-```bash
-$ alass reference_subtitle.ssa incorrect_subtitle.srt output.srt
+- Windows: `winget install Gyan.FFmpeg`
+- macOS: `brew install ffmpeg`
+- Debian and Ubuntu: `sudo apt install ffmpeg`
+
+If `ffmpeg` and `ffprobe` are not on your PATH, set `RUSTCUE_FFMPEG_PATH` and `RUSTCUE_FFPROBE_PATH` to their full paths.
+
+## Fix one file
+
+```
+rustcue movie.mkv movie.srt movie.fixed.srt
 ```
 
-You can additionally adjust how much the algorithm tries to avoid introducing or removing a break:
+The order is: video, subtitle to fix, output file. In place of the video you can give a subtitle file with the right timing:
 
-```bash
-# split-penalty is a value between 0 and 1000 (default 7)
-$ alass reference_subtitle.ssa incorrect_subtitle.srt output.srt --split-penalty 10
+```
+rustcue english.srt german.srt german.fixed.srt
 ```
 
-Values between 5 and 20 are the most useful. Anything above 20 misses some important splits and anything below 5 introduces many unnecessary splits.
+It reads and writes `.srt`, `.ass`, `.ssa`, `.idx` and MicroDVD `.sub` files. The output has the same format as the input, and text is always written as UTF-8.
 
-If you only want to shift the subtitle, without introducing splits, you can use `--no-splits`:
+## Fix a folder
 
-```bash
-# synchronizing the subtitles in this mode is very fast
-$ alass movie.mp4 incorrect_subtitle.srt output.srt --no-splits
+```
+rustcue --folder "D:\Shows\Season 1"
 ```
 
-Currently supported are `.srt`, `.ssa`/`.ass` and `.idx` files. Every common video format is supported for the reference file.
+Each subtitle is matched with the video of the same name. A language may follow the name, so `Show.S01E01.en.srt` goes with `Show.S01E01.mkv`. If a match is unclear, the file is skipped and you are told why. Subfolders are not searched.
 
+The subtitle is replaced, and the old version is kept next to it as `Show.S01E01.en.srt.bak`. Backups are never overwritten. If another program saves the subtitle at the same moment, rustcue keeps that version and reports the file as failed.
 
-## Performance and Results
+A file is left alone if every line is already within 200 ms of where rustcue would put it. To apply a smaller correction, fix that file on its own.
 
-The extraction of the audio from a video takes about 10 to 20 seconds. Computing the alignment usually takes between 5 and 10 seconds.
+## Options
 
-The alignment is usually perfect -
-the percentage of "good subtitles" is about 88% to 98%, depending on how strict you classify a "good subtitle".
-Downloading random subtitles
-from `OpenSubtitles.org` had an error rate of about 50%
-(sample size N=118).
-Of all subtitle _lines_ (not subtitle files) in the tested database,
-after synchronization
+| Option | What it does |
+|---|---|
+| `-f`, `--folder <folder>` | Fix all subtitles in a folder |
+| `-l`, `--no-split` | Move all lines by the same amount. Faster |
+| `-p`, `--split-penalty <0-1000>` | How hard to avoid jumps. Default 7, useful from 1 to 20 |
+| `-g`, `--disable-fps-guessing` | Do not look for a framerate difference |
+| `--match-all-lines` | Also use lyrics, sound descriptions and signs for matching |
+| `--encoding-inc <name>` | Encoding of the subtitle to fix, such as `windows-1251` |
+| `--encoding-ref <name>` | Encoding of the reference subtitle |
+| `--index <number>` | Which audio stream of the video to use |
+| `-i`, `--interval <ms>` | Smallest time step. Default 1; larger is faster and less exact |
+| `-O`, `--speed-optimization <number>` | Trade accuracy for speed. Default 1; 0 turns it off |
+| `-n`, `--allow-negative-timestamps` | Write times before 0 instead of moving those lines to the start |
+| `--sub-fps-inc`, `--sub-fps-ref <fps>` | Framerate for MicroDVD `.sub` files. Default 30 |
 
- - 50% were within 50ms of target position
- - 80% were within 100ms of target position
- - 90% were within 400ms of target position
- - 95% were within 800ms of target position
+`rustcue --help` has the details.
 
-compared to a (possibly not perfect) reference subtitle.
+## Limits
 
-## How to compile the binary
+- **Lines that end up far away.** If rustcue hears no speech in part of a video, for example under loud music, it can move the lines there by a minute or more. If the whole file is off by the same amount, use `--no-split`. In a test with made-up timings and no detected speech in the second scene, the worst line was 92 seconds off by default and exactly right with `--no-split`.
+- **Short files.** With only a few lines, rustcue can see a small framerate difference that is not there and stretch the file by 0.1%. If the framerate is right, use `-g`.
+- **Brackets.** Lines that are entirely in brackets are taken as sound descriptions and not used for matching, unless more than three follow each other. If your file puts spoken lines in brackets and the result is wrong, use `--match-all-lines`.
+- **Encodings.** Older subtitle files do not say which encoding they use, so rustcue has to guess, and it warns you when it does. If letters come out wrong, use `--encoding-inc`.
 
-Install [Rust and Cargo](https://www.rust-lang.org/en-US/install.html) then run:
+## Measurements
 
-```bash
-# this will create the lastest release in ~/.cargo/bin/alass-cli
-$ cargo install alass-cli
-```
+All of these come from generated audio with speech-like sounds, not from real films. Expect real films to be harder.
 
+| Generated audio | Average error | Worst line |
+|---|---:|---:|
+| 36 short files, 12 to 60 lines | 36 ms | 229 ms |
+| 6 long files, 900 to 1100 lines | under 1 ms | 1 ms |
 
-The voice-activity module this project uses is written in C. Therefore a C compiler (`gcc` or `clang`) is needed to compile this project.
+On two generated WAV files with 28 lines each, rustcue took 126 and 123 ms and alass 2.0.0 took 150 ms for both (median of 15 runs on one Windows PC). The results were identical. rustcue itself used about 15 MB of memory and alass about 213 MB, not counting FFmpeg.
 
-To use `alass-cli` with video files, `ffmpeg` and `ffprobe` have to be installed. It is used to extract the raw audio data. You can set the paths used by `alass` using the environment variables `ALASS_FFMPEG_PATH` (default `ffmpeg`) and `ALASS_FFPROBE_PATH` (default `ffprobe`). 
+## License
 
-### Building from Source 
+GPL-3.0, the same as alass. See [LICENSE](LICENSE).
 
-If you want to build and run the project from source code:
-
-```bash
-$ git clone https://github.com/kaegi/alass
-$ cd alass
-$ cargo build
-$ cargo run -- movie.mp4 input.srt output.srt
-```
-
-### Configuration
-
-All parameters are shown for `cargo build` can also be used for `cargo install` and `cargo run`.
-
-#### FFmpeg as a library
-
-You can also link `ffmpeg` as a dynamic library during compile time. The library implementation can extract the audio about 2 to 3 seconds faster. Unfortunately it is harder to compile, the error handling is only very basic and might still have bugs.
-
-You have to remove "`# FFMPEG-LIB`" from every line that starts with it in `alass-cli/Cargo.toml`. Then use:
-
-```bash
-# Important: you have to be inside `alass-cli`! Otherwise the parameters get ignored.
-$ cargo build --no-default-features --features ffmpeg-library
-```
-
-
-### Alias Setup
-
-*For Linux users:* It is recommended to add the folder path to your system path as well as setup an alias for `alass` to `alass-cli`. Add this to your `~/.bashrc` (or the setup file of your favorite shell):
-
-```bash
-export PATH="$PATH:$HOME/.cargo/bin"
-alias alass="alass-cli"
-```
-
-## Folder structure
-
-This `cargo` workspace contains two projects:
-
-  - `alass-core` which provides the algorithm
-  
-    It is targeted at *developers* who want to use the same algorithm in their project.
-
-  - `alass-cli` which is the official command line tool
-
-    It is target at *end users* who want to correct their subtitles.
-
-## Library Documentation
-
-[Open README](./alass-core/README.md) from `alass-core`.
-
-## Notes
-
-This program was called `aligner` in the past. This made it nearly impossible to find on a search engine, so `alass` was chosen instead.
+kaegi describes the algorithm in a [thesis](documentation/thesis.pdf) and in [slides](documentation/slides.pdf).

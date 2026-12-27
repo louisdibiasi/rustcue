@@ -205,7 +205,7 @@ fn command() -> Command {
             .required(false)
             )
         .arg(Arg::new("no-split")
-            .help("synchronize subtitles without looking for splits/breaks - this mode is much faster")
+            .help("synchronize subtitles without looking for splits/breaks - this mode is much faster; use it if the whole file is off by the same amount, above all if the default moves some lines far away because no speech was detected near them")
             .short('l')
             .long("no-split")
             .action(ArgAction::SetTrue)
