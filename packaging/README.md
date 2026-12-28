@@ -1,23 +1,17 @@
 # Package manifests
 
-Nothing here is published automatically. The release workflow only builds the GitHub release;
-every step below is run by hand by the owner, after that release exists.
+Pushing a version tag builds the GitHub release and then publishes both crates to crates.io with
+[trusted publishing](https://crates.io/docs/trusted-publishing). Everything else is updated by hand.
 
-| File | Goes to |
-| --- | --- |
-| `rustcue.scoop.json` | A Scoop bucket |
-| `rustcue.winget.yaml` | A pull request to `microsoft/winget-pkgs` |
-| `../npm/` | npm, with `npm publish` from that folder |
-| the two crates | crates.io: `cargo publish -p rustcue-core`, then `cargo publish -p rustcue` |
+| Channel | Where | After each release |
+| --- | --- | --- |
+| crates.io | `rustcue-core`, `rustcue` | Nothing |
+| Scoop | [louisdibiasi/scoop-bucket](https://github.com/louisdibiasi/scoop-bucket) | Update version, URL and hash |
+| Homebrew | [louisdibiasi/homebrew-tap](https://github.com/louisdibiasi/homebrew-tap) | Update version, URLs and hashes |
+| npm | `../npm/` | Not published |
+| winget | `rustcue.winget.yaml` | Not submitted |
 
-`cargo publish --dry-run -p rustcue` fails until `rustcue-core` of the same version is on crates.io.
-
-## After each release
-
-1. Copy the Windows zip digest from the release's `SHA256SUMS` into both manifests, replacing
-   `REPLACE_WITH_SHA256`.
-2. Run `winget validate --manifest packaging/rustcue.winget.yaml`.
-3. Check the package identifier and publisher before submitting.
+Hashes are in the release's `SHA256SUMS`.
 
 ## Publishing the npm wrapper
 

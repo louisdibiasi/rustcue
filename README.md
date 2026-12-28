@@ -14,6 +14,12 @@ scoop bucket add louisdibiasi https://github.com/louisdibiasi/scoop-bucket
 scoop install louisdibiasi/rustcue
 ```
 
+On macOS or Linux (x86_64), with [Homebrew](https://brew.sh):
+
+```sh
+brew install louisdibiasi/tap/rustcue
+```
+
 With Rust and a C compiler, from crates.io:
 
 ```sh
