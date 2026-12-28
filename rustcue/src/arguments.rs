@@ -27,7 +27,7 @@ fn unpack_clap_number_f64(
     })
 }
 
-/// Does reading, parsing and nice error handling for a f64 clap parameter.
+/// Does reading, parsing and nice error handling for an i64 clap parameter.
 fn unpack_clap_number_i64(
     matches: &clap::ArgMatches,
     parameter_name: &'static str,

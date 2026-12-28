@@ -262,7 +262,6 @@ impl Aligner {
             .clone()
             .zip(sorted_delta_corrects_iter.skip(1))
         {
-            //println!("rating: {}", rating);
             delta += delta_correct.rating;
             rating = Rating::add_mul(rating, delta, next_delta_correct.time - delta_correct.time);
             if rating > maximum.0 {
@@ -339,7 +338,6 @@ impl Aligner {
                 .iter()
                 .add_rating(-split_penalty)
                 .shift_simple(-span_distance)
-                //.clamp_end(self.get_max_offset())
                 .extend_to(max_offset)
                 .annotate_with_segment_start_points()
                 .annotate_with_offset_info(|offset| offset + span_distance)
@@ -395,25 +393,9 @@ impl Aligner {
         let mut result_deltas = Vec::new();
         result_deltas.push(span_offset);
 
-        //let sum: usize = offset_buffers.iter().map(|ob| ob.len()).sum();
-        //println!("{} {}MB", sum, (sum * std::mem::size_of::<crate::segments::OffsetSegment>()) as f64 / (1024 * 1024) as f64);
 
         for offset_buffer in offset_buffers.into_iter().rev() {
             span_offset = offset_buffer.get_offset_at(span_offset);
-
-            // Due to ''aggressive optimization'' of the rating curve in each step
-            // the maximum of the nosplit curve might be at the start. Then the
-            // annotated offsets are negative. In that case - to avoid a
-            // out of bounds error - we simply copy the current result delta
-            // to all remaining spans.
-            /*if span_offset < self.get_min_offset() {
-                span_offset = std::cmp::max(span_offset, self.get_start());
-                let error_delta = span_offset - incorrect_span.start;
-                for _ in 0..self.list.len() - result_deltas.len() {
-                    result_deltas.push(error_delta);
-                }
-                break;
-            }*/
 
             result_deltas.push(span_offset);
         }
@@ -653,34 +635,7 @@ mod tests {
                 .last()
                 .unwrap();
                 assert!(last.end_rating().is_zero_score());
-                //assert_eq!(dbg!(last.data.delta), RatingDelta::zero());
             }
         }
     }
-
-    /*#[test]
-    /// `get_compressed_overlapping_ratings()` is highly optimized -> compare the results of slow and fast
-    /// implemntations.
-    fn get_compressed_overlapping_ratings() {
-        let mut rng = rand::thread_rng();
-
-        for _ in 0..30 {
-            let alass = get_dummy_aligner();
-            let len: i64 = (rng.next_u32() % 100) as i64;
-            let rating_buffer1 = alass.get_compressed_overlapping_ratings(
-                alass.get_start(),
-                alass.get_end(),
-                TimeDelta::one() * len,
-            );
-            let rating_buffer2 = alass.get_compressed_overlapping_ratings_slow(
-                alass.get_start(),
-                alass.get_end(),
-                TimeDelta::one() * len,
-            );
-            assert_eq!(
-                rating_buffer1.iter().collect::<Vec<_>>(),
-                rating_buffer2.iter().collect::<Vec<_>>()
-            );
-        }
-    }*/
 }

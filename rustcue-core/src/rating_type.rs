@@ -90,7 +90,6 @@ mod rating_i64 {
         ) -> RatingDelta {
             let min: f64 = min(a, b).as_f64();
             RatingDelta::convert_from_f64(score_fn(a, b) / min)
-            //Rating::compute(a, b) / min(a, b).as_i64()
         }
     }
     impl RatingDeltaExt for RatingDelta {}

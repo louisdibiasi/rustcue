@@ -654,7 +654,6 @@ impl<I: DI> DualIterator<I> {
         assert!(self.start == iter2.start);
 
         let start = self.start;
-        //println!("ADDER segment start {}", start);
 
         let dual_seg1 = self
             .iter
@@ -696,14 +695,6 @@ impl<I: DI> DualIterator<I> {
                     discard_start_times_push_iter(collect_to_vec_push_iter()),
                 )),
             ),
-            /*dual_push_iter(
-                only_ratings_push_iter(
-                    collect_to_vec_push_iter(),
-                ),
-                only_offsets_push_iter(
-                    collect_to_vec_push_iter(),
-                ),
-            ),*/
         );
 
         SeparateDualBuffer {
@@ -822,13 +813,9 @@ impl<I: RI> RatingIterator<I> {
 
     #[inline]
     pub fn clamp_end(self, clamp: Point) -> RatingIterator<impl RI> {
-        //println!("CLAMP {}", clamp);
         RatingIterator::<_> {
             start: self.start,
             iter: self.iter.map(move |rating_segment| {
-                /*if rating_segment.end_point >= clamp {
-                    println!("CLAMPED {} to {} {:#?}", rating_segment.end_point, clamp, rating_segment.data);
-                }*/
                 RatingSegment {
                     end_point: min(rating_segment.end_point, clamp),
                     data: rating_segment.data,
@@ -1064,50 +1051,6 @@ impl OffsetBuffer {
         };
         self.buffer[idx].data.advanced_offset(t - segment_start)
     }
-
-    /*#[inline]
-    pub fn maximum(&self) -> Point {
-        let state: (Offset, Point) = (self.buffer.first().unwrap().start_offset(), self.start);
-
-        self.buffer
-            .iter()
-            .fold(
-                state,
-                #[inline]
-                |(current_max, segment_start): (Offset, Point), segment: &OffsetSegment| {
-                    assert!(segment_start < segment.end_point);
-                    let start_rating: TimePoint = segment.start_offset();
-                    let end_rating: TimePoint = segment.end_offset(segment.end_point - segment_start);
-
-                    let new_max = max(max(current_max, start_rating), end_rating);
-
-                    (new_max, segment.end_point)
-                },
-            )
-            .0
-    }
-
-    #[inline]
-    pub fn minimum(&self) -> Point {
-        let state: (TimePoint, TimePoint) = (self.buffer.first().unwrap().start_offset(), self.start);
-
-        self.buffer
-            .iter()
-            .fold(
-                state,
-                #[inline]
-                |(current_max, segment_start): (TimePoint, TimePoint), segment: &OffsetSegment| {
-                    assert!(segment_start < segment.end_point);
-                    let start_rating: TimePoint = segment.start_offset();
-                    let end_rating: TimePoint = segment.end_offset(segment.end_point - segment_start);
-
-                    let new_max = min(min(current_max, start_rating), end_rating);
-
-                    (new_max, segment.end_point)
-                },
-            )
-            .0
-    }*/
 }
 
 #[derive(Debug)]
@@ -1268,10 +1211,6 @@ impl<I1: DI, I2: DI> Iterator for CombinedMaximumDualIterator<I1, I2> {
         if self.dual_seg1.end_point < self.dual_seg2.end_point {
             len = self.dual_seg1.end_point - self.segment_start;
 
-            /*println!(
-                "COMBINED1 {} {}",
-                self.dual_seg2.end_point, self.segment_start
-            );*/
             result = self.generate_maximum_segments(len, self.dual_seg1.end_point);
 
             self.segment_start = self.dual_seg1.end_point;
@@ -1284,10 +1223,6 @@ impl<I1: DI, I2: DI> Iterator for CombinedMaximumDualIterator<I1, I2> {
         } else if self.dual_seg2.end_point < self.dual_seg1.end_point {
             len = self.dual_seg2.end_point - self.segment_start;
 
-            /*println!(
-                "COMBINED2 {} {}",
-                self.segment_start, self.dual_seg2.end_point
-            );*/
             result = self.generate_maximum_segments(len, self.dual_seg2.end_point);
 
             self.segment_start = self.dual_seg2.end_point;
@@ -1314,7 +1249,6 @@ impl<I1: DI, I2: DI> Iterator for CombinedMaximumDualIterator<I1, I2> {
                 (None, None) => {
                     len = self.dual_seg1.end_point - self.segment_start;
 
-                    //println!("COMBINED END POINT {}", self.dual_seg1.end_point);
 
                     result = self.generate_maximum_segments(len, self.dual_seg1.end_point);
 
@@ -1384,20 +1318,6 @@ impl<I: FullRatings> RatingFullIterator<I> {
     }
 }
 
-/*#[inline]
-pub fn zero_rating_iterator(start: TimePoint, end: TimePoint) -> RatingIterator<impl RI> {
-    RatingIterator::<_> {
-        start: start,
-        iter: once(Segment {
-            end_point: end,
-            data: RatingInfo {
-                rating: Rating::zero(),
-                delta: RatingDelta::zero(),
-            },
-        }),
-    }
-}*/
-
 impl RatingFullSegment {
     #[inline]
     pub fn start_rating(self) -> Rating {
@@ -1439,10 +1359,6 @@ impl<I1: RI, I2: RI> RatingAdderIterator<I1, I2> {
         let delta1 = self.dual_seg1.data.delta;
         let delta2 = self.dual_seg2.data.delta;
 
-        /*println!(
-            "ADDER new segment {} to {}",
-            self.segment_start, segment_end
-        );*/
 
         RatingFullSegment {
             span: PointSpan::new(self.segment_start, segment_end),
@@ -1466,10 +1382,6 @@ impl<I1: RI, I2: RI> Iterator for RatingAdderIterator<I1, I2> {
         let len;
         let result: RatingFullSegment;
 
-        /*println!(
-            "ADDER start: {} ep1: {} ep2: {}",
-            self.segment_start, self.dual_seg1.end_point, self.dual_seg2.end_point
-        );*/
 
         if self.dual_seg1.end_point < self.dual_seg2.end_point {
             len = self.dual_seg1.end_point - self.segment_start;
@@ -1531,36 +1443,6 @@ impl<I1: RI, I2: RI> Iterator for RatingAdderIterator<I1, I2> {
     }
 }
 
-/*pub fn add_rating_iterators(
-    mut iter1: RatingIterator<impl RI>,
-    mut iter2: RatingIterator<impl RI>,
-) -> RatingFullIterator<impl FullRatings> {
-    assert!(iter1.start == iter2.start);
-    let start = iter1.start;
-    //println!("ADDER segment start {}", start);
-
-    let dual_seg1 = iter1
-        .iter
-        .next()
-        .expect("First iterator should have at least one element");
-    let dual_seg2 = iter2
-        .iter
-        .next()
-        .expect("Second iterator should have at least one element");
-
-    RatingFullIterator::<_> {
-        start: start,
-        iter: RatingAdderIterator::<_, _> {
-            segment_start: start,
-            dual_seg1: dual_seg1,
-            dual_seg2: dual_seg2,
-            input_iter1: iter1.iter,
-            input_iter2: iter2.iter,
-            finished: false,
-        },
-    }
-}*/
-
 // ----------------------------------------------------------------------------------------------------
 
 struct RatingAdderIterator2<I1, I2>
@@ -1585,10 +1467,6 @@ impl<I1: DI, I2: RI> RatingAdderIterator2<I1, I2> {
         let delta1 = self.dual_seg1.data.rating_info.delta;
         let delta2 = self.dual_seg2.data.delta;
 
-        /*println!(
-            "ADDER new segment {} to {}",
-            self.segment_start, segment_end
-        );*/
 
         DualFullSegment {
             span: PointSpan::new(self.segment_start, segment_end),
@@ -1615,10 +1493,6 @@ impl<I1: DI, I2: RI> Iterator for RatingAdderIterator2<I1, I2> {
         let len;
         let result: DualFullSegment;
 
-        /*println!(
-            "ADDER start: {} ep1: {} ep2: {}",
-            self.segment_start, self.dual_seg1.end_point, self.dual_seg2.end_point
-        );*/
 
         if self.dual_seg1.end_point < self.dual_seg2.end_point {
             len = self.dual_seg1.end_point - self.segment_start;
@@ -1694,49 +1568,6 @@ trait PushIterator {
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////
 
-/*#[derive(Clone, Copy, PartialEq, Eq)]
-enum RatingDivPointDiff {
-    Real {
-        delta: RatingDelta,
-        diff: PointDiff
-    },
-    PInf,
-    NInf
-}
-
-impl RatingDivPointDiff {
-    fn div(delta: RatingDelta, diff: PointDiff) -> RatingDivPointDiff {
-        assert!(diff.as_i64() > 0);
-        RatingDivPointDiff::Real {
-            delta,
-            diff
-        }
-    }
-}
-
-type Interval = (RatingDivPointDiff, RatingDivPointDiff);
-
-impl Ord for RatingDivPointDiff {
-    fn cmp(&self, other: &RatingDivPointDiff) -> std::cmp::Ordering {
-        match (self, other) {
-            (RatingDivPointDiff::PInf, RatingDivPointDiff::NInf) => std::cmp::Ordering::Greater,
-            (RatingDivPointDiff::NInf, RatingDivPointDiff::PInf) => std::cmp::Ordering::Less,
-            (RatingDivPointDiff::NInf, RatingDivPointDiff::Real {..}) => std::cmp::Ordering::Less,
-            (RatingDivPointDiff::PInf, RatingDivPointDiff::Real {..}) => std::cmp::Ordering::Greater,
-            (RatingDivPointDiff::Real {..}, RatingDivPointDiff::NInf) => std::cmp::Ordering::Greater,
-            (RatingDivPointDiff::Real {..}, RatingDivPointDiff::PInf) => std::cmp::Ordering::Less,
-            (RatingDivPointDiff::Real {  }, RatingDivPointDiff::PInf) => std::cmp::Ordering::Less,
-            (self.delta * other.diff.as_i64()).cmp(&(other.delta * self.diff.as_i64()))
-        }
-    }
-
-impl PartialOrd for RatingDivPointDiff {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-}*/
-
 type Interval = (f64, f64);
 
 struct AggressiveSimplifySegmentData {
@@ -1769,8 +1600,6 @@ impl<I: PushIterator<Item = RatingFullSegment>> AggressiveSimplifyRatingPushIter
         let min_delta = (target_rating - pivot_rating - max_diff) as f64 * x_div;
         //RatingDelta::div_by_i64_to_delta(target_rating - pivot_rating - max_diff, (target - pivot).as_i64()); // BUG TODO: ROUND UP
         let max_delta = (target_rating - pivot_rating + max_diff) as f64 * x_div;
-        //RatingDelta::div_by_i64_to_delta(target_rating - pivot_rating - max_diff, (target - pivot).as_i64()); // BUG TODO: ROUND UP
-        //   RatingDelta::div_by_i64_to_delta(target_rating - pivot_rating + max_diff, (target - pivot).as_i64());
 
         if min_delta <= max_delta {
             (min_delta, max_delta)
