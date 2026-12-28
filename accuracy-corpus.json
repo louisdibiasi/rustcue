@@ -1,0 +1,263 @@
+{
+  "schema": 1,
+  "items": [
+    {
+      "id": "en-time-machine",
+      "language": "en",
+      "split": "tuning",
+      "seconds": 1200,
+      "reader": "Mark F. Smith",
+      "title": "The Time Machine (version 2)",
+      "source_page": "https://archive.org/details/time_machine_ms_librivox",
+      "license": "CC0 1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sources": [
+        {
+          "url": "https://archive.org/download/time_machine_ms_librivox/timemachine_04_wells_64kb.mp3",
+          "bytes": 12657056,
+          "archive_sha1": "b1ee5a9abf0d4fb32705434ed6bb1c8d97caabd8",
+          "sha256": "08deef857dec93a4f59516c0bf54a0d506bda33093a8cec178f5ae8acfdcaf2b"
+        }
+      ]
+    },
+    {
+      "id": "en-world-set-free",
+      "language": "en",
+      "split": "tuning",
+      "seconds": 3600,
+      "reader": "LivelyHive",
+      "title": "The World Set Free",
+      "source_page": "https://archive.org/details/world_set_free_0907_librivox",
+      "license": "Public domain",
+      "license_url": "https://creativecommons.org/licenses/publicdomain/",
+      "sources": [
+        {
+          "url": "https://archive.org/download/world_set_free_0907_librivox/the_world_set_free_01_wells_64kb.mp3",
+          "bytes": 18957341,
+          "archive_sha1": "434cf2f540998e0276da426e29904eb2b6995b4b",
+          "sha256": "760c944c54d8503dd718ffc279090f5de49c893ebf24b15455633013e6d0060f"
+        },
+        {
+          "url": "https://archive.org/download/world_set_free_0907_librivox/the_world_set_free_02_wells_64kb.mp3",
+          "bytes": 18229047,
+          "archive_sha1": "8645ec057da68929adfd242c6754699b644f9732",
+          "sha256": "47587cabb64e906ba629d0c010ff2751d97951b3f8654c19a7cdad0f754dc2da"
+        }
+      ]
+    },
+    {
+      "id": "en-baskervilles",
+      "language": "en",
+      "split": "held-out",
+      "seconds": 420,
+      "reader": "Bob Neufeld",
+      "title": "The Hound of the Baskervilles",
+      "source_page": "https://archive.org/details/hound_baskervilles_bn_librivox",
+      "license": "CC0 1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sources": [
+        {
+          "url": "https://archive.org/download/hound_baskervilles_bn_librivox/houndofthebaskervilles_02_doyle_64kb.mp3",
+          "bytes": 13153021,
+          "archive_sha1": "1e7cd0dd2e2ed7ad0e5ea0cea922ae4b25f727bf",
+          "sha256": "5192de399667a8b13e33f6f06b9d7757f3d57af925fa46bed2ece58fd22bf12a"
+        }
+      ]
+    },
+    {
+      "id": "fr-candide",
+      "language": "fr",
+      "split": "tuning",
+      "seconds": 300,
+      "reader": "Bernard",
+      "title": "Candide ou L'optimisme",
+      "source_page": "https://archive.org/details/candide_ou_loptimisme_b_librivox",
+      "license": "Public domain",
+      "license_url": "https://creativecommons.org/licenses/publicdomain/",
+      "sources": [
+        {
+          "url": "https://archive.org/download/candide_ou_loptimisme_b_librivox/candide_04_voltaire_64kb.mp3",
+          "bytes": 3600845,
+          "archive_sha1": "b7f3ac1b68293dead52f5311cd319bae48a44358",
+          "sha256": "3ee924656323263d99c36cce4f38fc63de9587044e864578dd16bee11b22b352"
+        }
+      ]
+    },
+    {
+      "id": "fr-miserables",
+      "language": "fr",
+      "split": "tuning",
+      "seconds": 420,
+      "reader": "Didier",
+      "title": "Les Misérables, tome 1",
+      "source_page": "https://archive.org/details/les_miserables_tome_1_di_0910_librivox",
+      "license": "Public domain",
+      "license_url": "https://creativecommons.org/licenses/publicdomain/",
+      "sources": [
+        {
+          "url": "https://archive.org/download/les_miserables_tome_1_di_0910_librivox/lesmiserables_t1_04_hugo_64kb.mp3",
+          "bytes": 10109137,
+          "archive_sha1": "a9666e0ee0ba5440363746a431441d15b9964f11",
+          "sha256": "a885eb5d49203e80c9c0b302bc835b3aade978ed9a75e7c93b0993f6800a2959"
+        }
+      ]
+    },
+    {
+      "id": "fr-monte-cristo",
+      "language": "fr",
+      "split": "held-out",
+      "seconds": 480,
+      "reader": "Jc Guan",
+      "title": "Le Comte de Monte Cristo",
+      "source_page": "https://archive.org/details/comte_monte_cristo_jg_librivox",
+      "license": "Public domain",
+      "license_url": "https://creativecommons.org/licenses/publicdomain/",
+      "sources": [
+        {
+          "url": "https://archive.org/download/comte_monte_cristo_jg_librivox/montecristo_003_dumas_64kb.mp3",
+          "bytes": 11716776,
+          "archive_sha1": "f7906bec23338796d871a12b14776526f5ccce0b",
+          "sha256": "497cee0f91cbd66705a4c7552cdd20c62451262047022b6ec07debaa2ffd4ab0"
+        }
+      ]
+    },
+    {
+      "id": "de-effi-briest",
+      "language": "de",
+      "split": "tuning",
+      "seconds": 420,
+      "reader": "Hans Hafen",
+      "title": "Effi Briest (version 2)",
+      "source_page": "https://archive.org/details/effi_briest_1304_librivox",
+      "license": "CC0 1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sources": [
+        {
+          "url": "https://archive.org/download/effi_briest_1304_librivox/effibriest_04_fontane_64kb.mp3",
+          "bytes": 15264768,
+          "archive_sha1": "873e19615b6d0167cdfb9b0845eaa07278ce3910",
+          "sha256": "6cecc792e5e36ac6bb5a86e052e93453db0a84bd8ce1dff0bb4ab438cc2dbeae"
+        }
+      ]
+    },
+    {
+      "id": "de-sandmann",
+      "language": "de",
+      "split": "tuning",
+      "seconds": 480,
+      "reader": "Karlsson",
+      "title": "Der Sandmann",
+      "source_page": "https://archive.org/details/sandmann_1308_librivox",
+      "license": "Public Domain Mark 1.0",
+      "license_url": "https://creativecommons.org/publicdomain/mark/1.0/",
+      "sources": [
+        {
+          "url": "https://archive.org/download/sandmann_1308_librivox/sandmann_3_hoffmann_64kb.mp3",
+          "bytes": 16584704,
+          "archive_sha1": "f39ecb17623ffbf123165ffb623c63f62f629e61",
+          "sha256": "ccc356e9d1a30a0a161c0741432f2c30a8a633a93f32a8140dfd9ea965330711"
+        }
+      ]
+    },
+    {
+      "id": "de-schimmelreiter",
+      "language": "de",
+      "split": "held-out",
+      "seconds": 600,
+      "reader": "Felix",
+      "title": "Der Schimmelreiter",
+      "source_page": "https://archive.org/details/schimmelreiter_storm_librivox",
+      "license": "Public domain",
+      "license_url": "https://creativecommons.org/licenses/publicdomain/",
+      "sources": [
+        {
+          "url": "https://archive.org/download/schimmelreiter_storm_librivox/storm_schimmelreiter_02_64kb.mp3",
+          "bytes": 18908672,
+          "archive_sha1": "6b83945b2a2365895a937e8525647add41572013",
+          "sha256": "cc5a968822bea0b40d84dcb6a7f35d63dde6146fc343b3c0994172f09ecaa533"
+        }
+      ]
+    },
+    {
+      "id": "es-lazarillo",
+      "language": "es",
+      "split": "tuning",
+      "seconds": 600,
+      "reader": "Tux",
+      "title": "Lazarillo de Tormes",
+      "source_page": "https://archive.org/details/lazarillo_0912_librivox",
+      "license": "Public domain",
+      "license_url": "https://creativecommons.org/licenses/publicdomain/",
+      "sources": [
+        {
+          "url": "https://archive.org/download/lazarillo_0912_librivox/Lazarillo_de_Tormes_2_anonimo_64kb.mp3",
+          "bytes": 11286226,
+          "archive_sha1": "0c3d02ba6620408af1067fcb9253a3826f8695c2",
+          "sha256": "7554784e84c4a66698efff808f0cb2a8a3687f1beeba83d00be5d52091980290"
+        }
+      ]
+    },
+    {
+      "id": "es-don-quijote",
+      "language": "es",
+      "split": "tuning",
+      "seconds": 480,
+      "reader": "Lu",
+      "title": "El ingenioso hidalgo Don Quijote de la Mancha",
+      "source_page": "https://archive.org/details/donquijote_2507_librivox",
+      "license": "Public Domain Mark 1.0",
+      "license_url": "https://creativecommons.org/publicdomain/mark/1.0/",
+      "sources": [
+        {
+          "url": "https://archive.org/download/donquijote_2507_librivox/donquijote_003_cervantes_64kb.mp3",
+          "bytes": 8785828,
+          "archive_sha1": "d93a8a7f6a74b61c267725cc1f73c053dcd4251a",
+          "sha256": "da22ef528e03e8e89b153c55827ba5dd077bebed76bea506409763f0b23d64c2"
+        }
+      ]
+    },
+    {
+      "id": "es-crimen-castigo",
+      "language": "es",
+      "split": "held-out",
+      "seconds": 7200,
+      "reader": "Epachuko",
+      "title": "Crimen y castigo",
+      "source_page": "https://archive.org/details/crimen_y_castigo_2105_librivox",
+      "license": "Public Domain Mark 1.0",
+      "license_url": "https://creativecommons.org/publicdomain/mark/1.0/",
+      "sources": [
+        {
+          "url": "https://archive.org/download/crimen_y_castigo_2105_librivox/crimenycastigo_02_dostoyevsky_64kb.mp3",
+          "bytes": 13994089,
+          "archive_sha1": "939549d23e06ef0cbef3d51b8ffb93be4bab6897",
+          "sha256": "a967d8b3b30a161f5b8f2e72430363765843f780cc6e7e84716c11299ac03214"
+        },
+        {
+          "url": "https://archive.org/download/crimen_y_castigo_2105_librivox/crimenycastigo_03_dostoyevsky_64kb.mp3",
+          "bytes": 10377220,
+          "archive_sha1": "f79b295c49f444ee8a7f995e16dcf338a0ec3f77",
+          "sha256": "48151c4db034506a41e2ec944c0cf61e6f069229868b1c015bb9dae0df0a1a23"
+        },
+        {
+          "url": "https://archive.org/download/crimen_y_castigo_2105_librivox/crimenycastigo_04_dostoyevsky_64kb.mp3",
+          "bytes": 14244905,
+          "archive_sha1": "a521bbe02a6adb44884cdc9f885de9e3b2bf33fe",
+          "sha256": "8bfc8ac4b9ce43ffc37e7ee01099ac021ed01d7be32f51a0ef15d02a2f4eb84f"
+        },
+        {
+          "url": "https://archive.org/download/crimen_y_castigo_2105_librivox/crimenycastigo_05_dostoyevsky_64kb.mp3",
+          "bytes": 15359670,
+          "archive_sha1": "f5a3d3951e194771e63fdbf83796b3161672ff79",
+          "sha256": "ecee4dca0d89cf8b95a040b8bc1a0d3ff0f9a834ad3f6b7eec22b85d1eff9995"
+        },
+        {
+          "url": "https://archive.org/download/crimen_y_castigo_2105_librivox/crimenycastigo_06_dostoyevsky_64kb.mp3",
+          "bytes": 13631562,
+          "archive_sha1": "f2c6d987aa09ad8ea3a9ecf79409c0eafd0159b1",
+          "sha256": "38cc7bdf5afe8d0350b24a386da03176f58e3ac425cc4598b12ac5d3222bff2b"
+        }
+      ]
+    }
+  ]
+}
