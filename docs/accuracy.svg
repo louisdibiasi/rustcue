@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="280" viewBox="0 0 800 280" role="img" aria-labelledby="title desc">
+  <title id="title">Accuracy baseline on existing NASA references</title>
+  <desc id="desc">Median of per-case maximum cue errors for default mode. Known recordings: v0.2.0 and current branch 0.336 seconds, alass 4.974 seconds. Previously inspected recordings: v0.2.0 and current branch 42.1875 seconds, alass 140.7675 seconds. Lower is better.</desc>
+  <rect width="800" height="280" fill="#0d1117"/>
+  <g font-family="system-ui, sans-serif" fill="#e6edf3">
+    <text x="24" y="32" font-size="19" font-weight="600">Existing NASA references: median case error</text>
+    <text x="24" y="53" font-size="12" fill="#8b949e">Median of each case's maximum endpoint error, seconds; lower is better</text>
+    <text x="24" y="92" font-size="14">Known recordings (15 cases)</text>
+    <text x="24" y="192" font-size="14">Previously inspected (6 cases)</text>
+    <g font-size="12"><text x="24" y="116">v0.2.0</text><text x="24" y="140">Branch</text><text x="24" y="164">alass</text><text x="24" y="216">v0.2.0</text><text x="24" y="240">Branch</text><text x="24" y="264">alass</text></g>
+  </g>
+  <g fill="#58a6ff"><rect x="135" y="105" width="1.5" height="13"/><rect x="135" y="129" width="1.5" height="13"/><rect x="135" y="205" width="191" height="13"/><rect x="135" y="229" width="191" height="13"/></g>
+  <g fill="#8b949e"><rect x="135" y="153" width="23" height="13"/><rect x="135" y="253" width="636" height="13"/></g>
+  <g font-family="system-ui, sans-serif" font-size="12" fill="#e6edf3"><text x="143" y="116">0.336</text><text x="143" y="140">0.336</text><text x="164" y="164">4.974</text><text x="333" y="216">42.188</text><text x="333" y="240">42.188</text><text x="718" y="264" fill="#0d1117">140.768</text></g>
+</svg>

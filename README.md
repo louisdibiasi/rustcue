@@ -42,7 +42,7 @@ These are medians of three runs on generated inputs on one Windows machine. Back
 
 ## Limits
 
-Check the result before deleting a backup. Audio can align badly, and some bad results give no warning. In one 84-minute briefing, the result was off by more than a minute and flagged as low confidence. See [formats and folder behavior](docs/formats.md) and the [integration guide](docs/integrations.md).
+Check the result before deleting a backup. Audio can align badly, and some bad results give no warning. In one 84-minute briefing, the result was off by more than a minute and flagged as low confidence. The available [accuracy baseline](docs/accuracy.md) covers controlled cases on a small, unrepresentative set; film, TV and other subtitle languages have not been validated. See [formats and folder behavior](docs/formats.md) and the [integration guide](docs/integrations.md).
 
 ## Contributing
 

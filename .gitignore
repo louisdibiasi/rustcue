@@ -8,6 +8,7 @@ __pycache__/
 *.srt
 *.svg
 !/docs/speed.svg
+!/docs/accuracy.svg
 data
 *.rs.bk
 videos.list
