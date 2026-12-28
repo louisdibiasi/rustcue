@@ -70,6 +70,37 @@ pub enum Correction {
     NeedsReview(&'static str),
 }
 
+/// Plans `folder` and, if `recursive`, every folder below it. Files are only paired with files of
+/// the same folder. Links to folders are not followed, so a link cycle cannot loop.
+pub fn plan_folder(folder: &Path, recursive: bool) -> anyhow::Result<Plan> {
+    let mut plan_of_all = Plan::default();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        let found = plan(&list_files(&folder)?);
+        plan_of_all.pairs.extend(found.pairs);
+        plan_of_all.skipped.extend(found.skipped);
+        if recursive {
+            // Reversed, so that the stack yields the subfolders in name order.
+            pending.extend(list_subfolders(&folder)?.into_iter().rev());
+        }
+    }
+    Ok(plan_of_all)
+}
+
+/// The folders directly inside `folder`, sorted by name.
+fn list_subfolders(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let read_error = || format!("failed to read folder '{}'", folder.display());
+    let mut folders = Vec::new();
+    for entry in fs::read_dir(folder).with_context(read_error)? {
+        let entry = entry.with_context(read_error)?;
+        if entry.file_type().with_context(read_error)?.is_dir() {
+            folders.push(entry.path());
+        }
+    }
+    folders.sort();
+    Ok(folders)
+}
+
 /// The files directly inside `folder`, sorted by name.
 pub fn list_files(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let read_error = || format!("failed to read folder '{}'", folder.display());

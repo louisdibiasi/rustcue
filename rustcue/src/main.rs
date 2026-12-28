@@ -55,7 +55,7 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
 
 fn sync_folder(folder: &Path, args: &crate::arguments::Arguments) -> anyhow::Result<()> {
     let total_start = Instant::now();
-    let plan = rustcue::folder::plan(&rustcue::folder::list_files(folder)?);
+    let plan = rustcue::folder::plan_folder(folder, args.recursive)?;
 
     let outcomes = rustcue::folder::sync_all_parallel(
         &plan,

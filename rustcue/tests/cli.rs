@@ -833,6 +833,52 @@ fn folder_sync_reports_an_ambiguous_pair_without_attempting_it() {
 }
 
 #[test]
+fn recursive_folder_sync_pairs_files_within_each_subfolder() {
+    let scratch = Scratch::new("folder-recursive");
+    for season in ["Season 1", "Season 2/extras"] {
+        fs::create_dir_all(scratch.path(season)).unwrap();
+    }
+    scratch.file("Season 1/a.mkv", "not a video");
+    scratch.file("Season 1/a.en.srt", TWO_CUE_REFERENCE);
+    scratch.file("Season 2/extras/b.mkv", "not a video");
+    scratch.file("Season 2/extras/b.srt", TWO_CUE_REFERENCE);
+    // The video with this name is in another folder, so it is not a match.
+    scratch.file("Season 2/a.srt", TWO_CUE_REFERENCE);
+    let stand_in = Path::new(env!("CARGO_BIN_EXE_rustcue"));
+
+    let flat = sync_folder(&scratch.0, Some(stand_in), &[]);
+    let log = String::from_utf8_lossy(&flat.stderr);
+    assert!(log.contains("0 synced, 0 unchanged, 0 failed, 0 skipped"), "{log}");
+
+    let output = sync_folder(&scratch.0, Some(stand_in), &["--recursive"]);
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{log}");
+    assert!(log.contains("0 synced, 0 unchanged, 2 failed, 1 skipped"), "{log}");
+    assert!(log.contains("no video with this name"), "{log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn recursive_folder_sync_does_not_follow_linked_folders() {
+    let scratch = Scratch::new("folder-recursive-link");
+    fs::create_dir(scratch.path("show")).unwrap();
+    scratch.file("show/a.srt", TWO_CUE_REFERENCE);
+    std::os::unix::fs::symlink(&scratch.0, scratch.path("show/loop")).unwrap();
+
+    let output = sync_folder(&scratch.0, None, &["--recursive"]);
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{log}");
+    assert!(log.contains("0 synced, 0 unchanged, 0 failed, 1 skipped"), "{log}");
+}
+
+#[test]
+fn recursive_needs_a_folder() {
+    let file = Path::new("a.srt");
+    let output = rustcue(&[file, file, file], &["--recursive"]);
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
 fn folder_cannot_be_combined_with_file_arguments() {
     let file = Path::new("a.srt");
     let output = rustcue(&[file, file, file], &["--folder", "."]);

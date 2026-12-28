@@ -140,6 +140,7 @@ pub struct Arguments {
     pub subtitle_track: Option<usize>,
     pub json: bool,
     pub dry_run: bool,
+    pub recursive: bool,
     pub timings: bool,
 
     /// Refuses alignments that move a cue further than this, in milliseconds.
@@ -168,7 +169,10 @@ pub fn command() -> Command {
             .value_name("folder")
             .value_parser(value_parser!(PathBuf))
             .conflicts_with_all(["reference-file", "incorrect-sub-file", "output-file-path"])
-            .help(format!("Fixes all subtitles in a folder (not in its subfolders). A subtitle is compared with the video of the same name; a language may follow the name, as in movie.en.srt. The previous version of every changed file is kept as movie.en.srt.bak. A file is left alone if every cue start and end would move by at most {} ms", rustcue::folder::ALIGNMENT_NOISE_MS)))
+            .help(format!("Fixes all subtitles in a folder (add --recursive for its subfolders). A subtitle is compared with the video of the same name; a language may follow the name, as in movie.en.srt. The previous version of every changed file is kept as movie.en.srt.bak. A file is left alone if every cue start and end would move by at most {} ms", rustcue::folder::ALIGNMENT_NOISE_MS)))
+        .arg(Arg::new("recursive").long("recursive").action(ArgAction::SetTrue).requires("folder")
+            .conflicts_with_all(["reference-file", "incorrect-sub-file", "output-file-path", "list-tracks"])
+            .help("With --folder, also fix the subtitles in its subfolders. Videos and subtitles are only paired within the same folder"))
         .arg(Arg::new("list-tracks").long("list-tracks").value_name("VIDEO")
             .value_parser(value_parser!(PathBuf)).conflicts_with_all(["folder", "reference-file", "incorrect-sub-file", "output-file-path"])
             .help("List embedded subtitle tracks and their absolute stream indices"))
@@ -390,6 +394,7 @@ pub fn parse_args() -> anyhow::Result<(Job, Arguments)> {
         subtitle_track: unpack_optional_clap_number_usize(&matches, "subtitle-track")?,
         json: matches.get_flag("json"),
         dry_run: matches.get_flag("dry-run"),
+        recursive: matches.get_flag("recursive"),
         timings: matches.get_flag("timings"),
         max_offset_ms: max_offset_ms(&matches)?,
     };
