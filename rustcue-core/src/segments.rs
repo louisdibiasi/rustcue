@@ -1,7 +1,5 @@
-use crate::rating_type::{Rating, RatingDelta, RatingDeltaDelta, RatingExt};
+use crate::rating_type::{Rating, RatingDelta, RatingExt};
 use crate::time_types::TimeDelta;
-use std::cmp::min;
-use std::iter::once;
 use std::ops::Add;
 
 type Point = TimeDelta;
@@ -239,104 +237,6 @@ impl RatingBuffer {
     }
 }
 
-pub struct DifferentialRatingBufferBuilder {
-    start: TimeDelta,
-    end: TimeDelta,
-    buffer: Vec<Segment<RatingDeltaDelta>>,
-}
-
-impl DifferentialRatingBufferBuilder {
-    #[inline]
-    pub fn new(start: Point, end: Point) -> DifferentialRatingBufferBuilder {
-        assert!(start < end);
-
-        DifferentialRatingBufferBuilder {
-            start,
-            end,
-            buffer: Vec::new(),
-        }
-    }
-
-    #[inline]
-    pub fn add_segment(&mut self, segment_end: Point, segment_end_delta_delta: RatingDeltaDelta) {
-        if let Some(last_segment) = self.buffer.last_mut() {
-            assert!(last_segment.end_point <= segment_end);
-
-            if last_segment.end_point == segment_end {
-                last_segment.data += segment_end_delta_delta;
-                return;
-            }
-        } else {
-            assert!(self.start < segment_end);
-        }
-
-        self.buffer.push(Segment {
-            end_point: segment_end,
-            data: segment_end_delta_delta,
-        });
-    }
-
-    #[inline]
-    pub fn extend_to_end(&mut self) {
-        self.add_segment(self.end, RatingDeltaDelta::zero())
-    }
-
-    #[inline]
-    pub fn build(self) -> DifferentialRatingBuffer {
-        DifferentialRatingBuffer {
-            start: self.start,
-            buffer: self.buffer,
-        }
-    }
-}
-
-pub struct DifferentialRatingBuffer {
-    start: TimeDelta,
-    buffer: Vec<Segment<RatingDeltaDelta>>,
-}
-
-impl DifferentialRatingBuffer {
-    #[inline]
-    pub fn into_rating_iter(self) -> RatingIterator<impl Iterator<Item = RatingSegment>> {
-        struct ScanState {
-            rating: Rating,
-            delta: RatingDelta,
-            last_segment_end: TimeDelta,
-        }
-
-        let start_state = ScanState {
-            rating: Rating::zero(),
-            delta: RatingDelta::zero(),
-            last_segment_end: self.start,
-        };
-
-        let iter = self.buffer.into_iter().scan(
-            start_state,
-            #[inline]
-            |state: &mut ScanState, segment: Segment<RatingDeltaDelta>| {
-                let result = Segment {
-                    end_point: segment.end_point,
-                    data: RatingInfo {
-                        rating: state.rating,
-                        delta: state.delta,
-                    },
-                };
-
-                state.rating = Rating::add_mul(state.rating, state.delta, segment.end_point - state.last_segment_end);
-                state.delta += segment.data;
-                state.last_segment_end = segment.end_point;
-
-                Some(result)
-            },
-        );
-
-        RatingIterator::<_> {
-            start: self.start,
-            iter,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Segment<D> {
     pub end_point: Point,
@@ -470,14 +370,6 @@ where
                     segment
                 },
             ),
-        }
-    }
-
-    #[inline]
-    pub fn append(self, end_point: Point, data: D) -> SegmentIterator<D, impl SI<D>> {
-        SegmentIterator::<D, _> {
-            start: self.start,
-            iter: self.iter.chain(once(Segment::<D> { end_point, data })),
         }
     }
 }
@@ -639,14 +531,6 @@ impl<T> FullDualSegments for T where T: Iterator<Item = DualFullSegment> {}
 pub type DualIterator<I> = SegmentIterator<DualInfo, I>;
 impl<I: DI> DualIterator<I> {
     #[inline]
-    pub fn save(self) -> DualBuffer {
-        DualBuffer {
-            start: self.start,
-            buffer: self.iter.collect(),
-        }
-    }
-
-    #[inline]
     pub fn add_ratings_from(
         mut self,
         mut iter2: RatingIterator<impl RI>,
@@ -710,22 +594,6 @@ impl<I: DI> DualIterator<I> {
     }
 
     #[inline]
-    pub fn only_offsets(self) -> OffsetIterator<impl PI> {
-        OffsetIterator::<_> {
-            start: self.start,
-            iter: self.iter.map(|dual_segment| dual_segment.as_offset_segment()),
-        }
-    }
-
-    #[inline]
-    pub fn only_ratings(self) -> RatingIterator<impl RI> {
-        RatingIterator::<_> {
-            start: self.start,
-            iter: self.iter.map(|dual_segment| dual_segment.as_rating_segment()),
-        }
-    }
-
-    #[inline]
     pub fn simplify(mut self) -> DualFullSegmentIterator<impl FullDualSegments> {
         DualFullSegmentIterator {
             start: self.start,
@@ -758,16 +626,6 @@ impl<I: RI> RatingIterator<I> {
         }
     }
     #[inline]
-    pub fn save_simplified(self) -> RatingBuffer {
-        RatingBuffer {
-            start: self.start,
-            buffer: into_push_iter(
-                self.iter,
-                simplifiy_ratings_push_iter(self.start, discard_start_times_push_iter(collect_to_vec_push_iter())),
-            ),
-        }
-    }
-    #[inline]
     pub fn extend_to(self, end_point: Point) -> RatingIterator<impl RI> {
         RatingIterator {
             start: self.start,
@@ -783,21 +641,6 @@ impl<I: RI> RatingIterator<I> {
     }
 
     #[inline]
-    pub fn save_aggressively_simplified(self, epsilon: RatingDelta) -> RatingBuffer {
-        RatingBuffer {
-            start: self.start,
-            buffer: into_push_iter(
-                self.iter,
-                aggressive_simplifiy_ratings_push_iter(
-                    self.start,
-                    epsilon,
-                    discard_start_times_push_iter(collect_to_vec_push_iter()),
-                ),
-            ),
-        }
-    }
-
-    #[inline]
     pub fn add_rating(self, rating_delta: RatingDelta) -> RatingIterator<impl RI> {
         RatingIterator::<_> {
             start: self.start,
@@ -807,19 +650,6 @@ impl<I: RI> RatingIterator<I> {
                     rating: rating_segment.data.rating + rating_delta,
                     delta: rating_segment.data.delta,
                 },
-            }),
-        }
-    }
-
-    #[inline]
-    pub fn clamp_end(self, clamp: Point) -> RatingIterator<impl RI> {
-        RatingIterator::<_> {
-            start: self.start,
-            iter: self.iter.map(move |rating_segment| {
-                RatingSegment {
-                    end_point: min(rating_segment.end_point, clamp),
-                    data: rating_segment.data,
-                }
             }),
         }
     }
@@ -1050,30 +880,6 @@ impl OffsetBuffer {
             self.buffer[idx - 1].end_point
         };
         self.buffer[idx].data.advanced_offset(t - segment_start)
-    }
-}
-
-#[derive(Debug)]
-pub struct DualBuffer {
-    pub start: Point,
-    pub buffer: Vec<DualSegment>,
-}
-
-impl DualBuffer {
-    #[inline]
-    pub fn into_iter(self) -> DualIterator<impl DI> {
-        DualIterator::<_> {
-            start: self.start,
-            iter: self.buffer.into_iter(),
-        }
-    }
-
-    #[inline]
-    pub fn iter(&self) -> DualIterator<std::iter::Cloned<impl Iterator<Item = &DualSegment>>> {
-        DualIterator::<_> {
-            start: self.start,
-            iter: self.buffer.iter().cloned(),
-        }
     }
 }
 
@@ -1332,114 +1138,6 @@ impl RatingFullSegment {
     #[inline]
     pub fn exclusive_end_rating(&self) -> Rating {
         Rating::add_mul(self.data.rating, self.data.delta, self.span.len())
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-
-struct RatingAdderIterator<I1, I2>
-where
-    I1: RI,
-    I2: RI,
-{
-    segment_start: Point,
-    dual_seg1: RatingSegment,
-    dual_seg2: RatingSegment,
-    input_iter1: I1,
-    input_iter2: I2,
-    finished: bool,
-}
-
-impl<I1: RI, I2: RI> RatingAdderIterator<I1, I2> {
-    #[inline]
-    fn generate_segment(&mut self, segment_end: Point) -> RatingFullSegment {
-        let start_rating1 = self.dual_seg1.data.rating;
-        let start_rating2 = self.dual_seg2.data.rating;
-
-        let delta1 = self.dual_seg1.data.delta;
-        let delta2 = self.dual_seg2.data.delta;
-
-
-        RatingFullSegment {
-            span: PointSpan::new(self.segment_start, segment_end),
-            data: RatingInfo {
-                rating: start_rating1 + start_rating2,
-                delta: delta1 + delta2,
-            },
-        }
-    }
-}
-
-impl<I1: RI, I2: RI> Iterator for RatingAdderIterator<I1, I2> {
-    type Item = RatingFullSegment;
-
-    #[inline]
-    fn next(&mut self) -> Option<RatingFullSegment> {
-        if self.finished {
-            return None;
-        }
-
-        let len;
-        let result: RatingFullSegment;
-
-
-        if self.dual_seg1.end_point < self.dual_seg2.end_point {
-            len = self.dual_seg1.end_point - self.segment_start;
-
-            result = self.generate_segment(self.dual_seg1.end_point);
-
-            self.segment_start = self.dual_seg1.end_point;
-
-            self.dual_seg1 = self
-                .input_iter1
-                .next()
-                .expect("RatingAdderIterator: First iterator ended before second");
-            self.dual_seg2.advance(len);
-        } else if self.dual_seg2.end_point < self.dual_seg1.end_point {
-            len = self.dual_seg2.end_point - self.segment_start;
-
-            result = self.generate_segment(self.dual_seg2.end_point);
-
-            self.segment_start = self.dual_seg2.end_point;
-
-            self.dual_seg1.advance(len);
-            self.dual_seg2 = self
-                .input_iter2
-                .next()
-                .expect("RatingAdderIterator: Second iterator ended before first");
-        } else {
-            // self.dual_seg2.end_point === self.dual_seg1.end_point
-
-            match (self.input_iter1.next(), self.input_iter2.next()) {
-                (Some(dual_seg1), Some(dual_seg2)) => {
-                    result = self.generate_segment(self.dual_seg1.end_point);
-
-                    self.segment_start = self.dual_seg1.end_point;
-
-                    self.dual_seg1 = dual_seg1;
-                    self.dual_seg2 = dual_seg2;
-                }
-                (Some(new_dual_seg1), None) => {
-                    panic!(
-                        "RatingAdderIterator: Second iterator ended before first {}",
-                        new_dual_seg1.end_point
-                    );
-                }
-                (None, Some(new_dual_seg2)) => {
-                    panic!(
-                        "RatingAdderIterator: First iterator ended before second {}",
-                        new_dual_seg2.end_point
-                    );
-                }
-                (None, None) => {
-                    result = self.generate_segment(self.dual_seg1.end_point);
-
-                    self.finished = true;
-                }
-            }
-        }
-
-        Some(result)
     }
 }
 
