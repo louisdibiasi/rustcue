@@ -1,0 +1,145 @@
+split,item,variant,build,median_cue_error_ms,max_cue_error_ms,confidence_warned,wrote_file
+held-out,en-baskervilles,offset,alass (874f02d),54.0,54,,True
+held-out,en-baskervilles,offset,rustcue 0.2.0 (d41208a),44.0,44,False,True
+held-out,en-baskervilles,offset,rustcue 0.4.0 candidate (f16d14f),44.0,44,False,True
+held-out,en-baskervilles,cut,alass (874f02d),49.0,90,,True
+held-out,en-baskervilles,cut,rustcue 0.2.0 (d41208a),49.0,89,False,True
+held-out,en-baskervilles,cut,rustcue 0.4.0 candidate (f16d14f),49.0,89,False,True
+held-out,en-baskervilles,ad-break,alass (874f02d),69.5,90,,True
+held-out,en-baskervilles,ad-break,rustcue 0.2.0 (d41208a),69.0,89,True,True
+held-out,en-baskervilles,ad-break,rustcue 0.4.0 candidate (f16d14f),69.0,89,False,True
+held-out,en-baskervilles,framerate,alass (874f02d),54.0,54,,True
+held-out,en-baskervilles,framerate,rustcue 0.2.0 (d41208a),44.0,44,False,True
+held-out,en-baskervilles,framerate,rustcue 0.4.0 candidate (f16d14f),44.0,44,False,True
+held-out,fr-monte-cristo,offset,alass (874f02d),93.0,93,,True
+held-out,fr-monte-cristo,offset,rustcue 0.2.0 (d41208a),70.0,70,False,True
+held-out,fr-monte-cristo,offset,rustcue 0.4.0 candidate (f16d14f),70.0,70,False,True
+held-out,fr-monte-cristo,cut,alass (874f02d),87,241,,True
+held-out,fr-monte-cristo,cut,rustcue 0.2.0 (d41208a),90,111,False,True
+held-out,fr-monte-cristo,cut,rustcue 0.4.0 candidate (f16d14f),90,111,False,True
+held-out,fr-monte-cristo,ad-break,alass (874f02d),90.0,112,,True
+held-out,fr-monte-cristo,ad-break,rustcue 0.2.0 (d41208a),90.0,111,True,True
+held-out,fr-monte-cristo,ad-break,rustcue 0.4.0 candidate (f16d14f),90.0,111,False,True
+held-out,fr-monte-cristo,framerate,alass (874f02d),95.0,95,,True
+held-out,fr-monte-cristo,framerate,rustcue 0.2.0 (d41208a),70.0,70,False,True
+held-out,fr-monte-cristo,framerate,rustcue 0.4.0 candidate (f16d14f),70.0,70,False,True
+held-out,de-schimmelreiter,offset,alass (874f02d),59,59,,True
+held-out,de-schimmelreiter,offset,rustcue 0.2.0 (d41208a),57,57,False,True
+held-out,de-schimmelreiter,offset,rustcue 0.4.0 candidate (f16d14f),57,57,False,True
+held-out,de-schimmelreiter,cut,alass (874f02d),88,7088,,True
+held-out,de-schimmelreiter,cut,rustcue 0.2.0 (d41208a),87,7087,False,True
+held-out,de-schimmelreiter,cut,rustcue 0.4.0 candidate (f16d14f),87,7087,True,False
+held-out,de-schimmelreiter,ad-break,alass (874f02d),88,88,,True
+held-out,de-schimmelreiter,ad-break,rustcue 0.2.0 (d41208a),87,87,True,True
+held-out,de-schimmelreiter,ad-break,rustcue 0.4.0 candidate (f16d14f),87,87,False,True
+held-out,de-schimmelreiter,framerate,alass (874f02d),59,59,,True
+held-out,de-schimmelreiter,framerate,rustcue 0.2.0 (d41208a),57,57,False,True
+held-out,de-schimmelreiter,framerate,rustcue 0.4.0 candidate (f16d14f),57,57,False,True
+held-out,es-crimen-castigo,offset,alass (874f02d),52.0,52,,True
+held-out,es-crimen-castigo,offset,rustcue 0.2.0 (d41208a),38.0,38,False,True
+held-out,es-crimen-castigo,offset,rustcue 0.4.0 candidate (f16d14f),38.0,38,False,True
+held-out,es-crimen-castigo,cut,alass (874f02d),52,6948,,True
+held-out,es-crimen-castigo,cut,rustcue 0.2.0 (d41208a),52,6948,False,True
+held-out,es-crimen-castigo,cut,rustcue 0.4.0 candidate (f16d14f),52,52,False,True
+held-out,es-crimen-castigo,ad-break,alass (874f02d),52.0,85,,True
+held-out,es-crimen-castigo,ad-break,rustcue 0.2.0 (d41208a),52.0,84,True,True
+held-out,es-crimen-castigo,ad-break,rustcue 0.4.0 candidate (f16d14f),52.0,84,False,True
+held-out,es-crimen-castigo,framerate,alass (874f02d),52.0,52,,True
+held-out,es-crimen-castigo,framerate,rustcue 0.2.0 (d41208a),38.0,38,False,True
+held-out,es-crimen-castigo,framerate,rustcue 0.4.0 candidate (f16d14f),38.0,38,False,True
+tuning,en-time-machine,offset,alass (874f02d),55,55,,True
+tuning,en-time-machine,offset,rustcue 0.2.0 (d41208a),49,49,False,True
+tuning,en-time-machine,offset,rustcue 0.4.0,49,49,False,True
+tuning,en-time-machine,cut,alass (874f02d),89.0,89,,True
+tuning,en-time-machine,cut,rustcue 0.2.0 (d41208a),88.0,88,False,True
+tuning,en-time-machine,cut,rustcue 0.4.0,88.0,88,False,True
+tuning,en-time-machine,ad-break,alass (874f02d),89,89,,True
+tuning,en-time-machine,ad-break,rustcue 0.2.0 (d41208a),88,88,True,True
+tuning,en-time-machine,ad-break,rustcue 0.4.0,88,88,False,True
+tuning,en-time-machine,framerate,alass (874f02d),56,56,,True
+tuning,en-time-machine,framerate,rustcue 0.2.0 (d41208a),49,49,False,True
+tuning,en-time-machine,framerate,rustcue 0.4.0,49,49,False,True
+tuning,en-world-set-free,offset,alass (874f02d),71,71,,True
+tuning,en-world-set-free,offset,rustcue 0.2.0 (d41208a),44,44,False,True
+tuning,en-world-set-free,offset,rustcue 0.4.0,44,44,False,True
+tuning,en-world-set-free,cut,alass (874f02d),69.0,7066,,True
+tuning,en-world-set-free,cut,rustcue 0.2.0 (d41208a),69.0,7065,False,True
+tuning,en-world-set-free,cut,rustcue 0.4.0,69.0,69,False,True
+tuning,en-world-set-free,ad-break,alass (874f02d),69,69,,True
+tuning,en-world-set-free,ad-break,rustcue 0.2.0 (d41208a),69,69,True,True
+tuning,en-world-set-free,ad-break,rustcue 0.4.0,69,69,False,True
+tuning,en-world-set-free,framerate,alass (874f02d),7,7,,True
+tuning,en-world-set-free,framerate,rustcue 0.2.0 (d41208a),45,45,False,True
+tuning,en-world-set-free,framerate,rustcue 0.4.0,45,45,False,True
+tuning,fr-candide,offset,alass (874f02d),75,75,,True
+tuning,fr-candide,offset,rustcue 0.2.0 (d41208a),59,59,False,True
+tuning,fr-candide,offset,rustcue 0.4.0,59,59,False,True
+tuning,fr-candide,cut,alass (874f02d),732,15369,,True
+tuning,fr-candide,cut,rustcue 0.2.0 (d41208a),74,83,False,True
+tuning,fr-candide,cut,rustcue 0.4.0,74,83,False,True
+tuning,fr-candide,ad-break,alass (874f02d),74,7287,,True
+tuning,fr-candide,ad-break,rustcue 0.2.0 (d41208a),74,83,True,True
+tuning,fr-candide,ad-break,rustcue 0.4.0,74,83,False,True
+tuning,fr-candide,framerate,alass (874f02d),75,75,,True
+tuning,fr-candide,framerate,rustcue 0.2.0 (d41208a),59,59,False,True
+tuning,fr-candide,framerate,rustcue 0.4.0,59,59,False,True
+tuning,fr-miserables,offset,alass (874f02d),63,63,,True
+tuning,fr-miserables,offset,rustcue 0.2.0 (d41208a),52,52,False,True
+tuning,fr-miserables,offset,rustcue 0.4.0,52,52,False,True
+tuning,fr-miserables,cut,alass (874f02d),99,99,,True
+tuning,fr-miserables,cut,rustcue 0.2.0 (d41208a),98,98,False,True
+tuning,fr-miserables,cut,rustcue 0.4.0,98,98,False,True
+tuning,fr-miserables,ad-break,alass (874f02d),97,97,,True
+tuning,fr-miserables,ad-break,rustcue 0.2.0 (d41208a),96,96,True,True
+tuning,fr-miserables,ad-break,rustcue 0.4.0,96,96,False,True
+tuning,fr-miserables,framerate,alass (874f02d),86,86,,True
+tuning,fr-miserables,framerate,rustcue 0.2.0 (d41208a),52,52,False,True
+tuning,fr-miserables,framerate,rustcue 0.4.0,52,52,False,True
+tuning,de-effi-briest,offset,alass (874f02d),41,41,,True
+tuning,de-effi-briest,offset,rustcue 0.2.0 (d41208a),85,85,False,True
+tuning,de-effi-briest,offset,rustcue 0.4.0,85,85,False,True
+tuning,de-effi-briest,cut,alass (874f02d),74,6881,,True
+tuning,de-effi-briest,cut,rustcue 0.2.0 (d41208a),107,7107,False,True
+tuning,de-effi-briest,cut,rustcue 0.4.0,107,107,False,True
+tuning,de-effi-briest,ad-break,alass (874f02d),104,104,,True
+tuning,de-effi-briest,ad-break,rustcue 0.2.0 (d41208a),103,103,True,True
+tuning,de-effi-briest,ad-break,rustcue 0.4.0,103,103,False,True
+tuning,de-effi-briest,framerate,alass (874f02d),41,41,,True
+tuning,de-effi-briest,framerate,rustcue 0.2.0 (d41208a),85,85,False,True
+tuning,de-effi-briest,framerate,rustcue 0.4.0,85,85,False,True
+tuning,de-sandmann,offset,alass (874f02d),57,57,,True
+tuning,de-sandmann,offset,rustcue 0.2.0 (d41208a),46,46,False,True
+tuning,de-sandmann,offset,rustcue 0.4.0,46,46,False,True
+tuning,de-sandmann,cut,alass (874f02d),50,50,,True
+tuning,de-sandmann,cut,rustcue 0.2.0 (d41208a),50,50,False,True
+tuning,de-sandmann,cut,rustcue 0.4.0,50,50,False,True
+tuning,de-sandmann,ad-break,alass (874f02d),50,66,,True
+tuning,de-sandmann,ad-break,rustcue 0.2.0 (d41208a),50,65,True,True
+tuning,de-sandmann,ad-break,rustcue 0.4.0,50,65,False,True
+tuning,de-sandmann,framerate,alass (874f02d),50,50,,True
+tuning,de-sandmann,framerate,rustcue 0.2.0 (d41208a),47,47,False,True
+tuning,de-sandmann,framerate,rustcue 0.4.0,47,47,False,True
+tuning,es-lazarillo,offset,alass (874f02d),73,73,,True
+tuning,es-lazarillo,offset,rustcue 0.2.0 (d41208a),56,56,False,True
+tuning,es-lazarillo,offset,rustcue 0.4.0,56,56,False,True
+tuning,es-lazarillo,cut,alass (874f02d),73.0,7072,,True
+tuning,es-lazarillo,cut,rustcue 0.2.0 (d41208a),73.0,7071,False,True
+tuning,es-lazarillo,cut,rustcue 0.4.0,73.0,73,False,True
+tuning,es-lazarillo,ad-break,alass (874f02d),72,90,,True
+tuning,es-lazarillo,ad-break,rustcue 0.2.0 (d41208a),72,89,True,True
+tuning,es-lazarillo,ad-break,rustcue 0.4.0,72,89,False,True
+tuning,es-lazarillo,framerate,alass (874f02d),78,78,,True
+tuning,es-lazarillo,framerate,rustcue 0.2.0 (d41208a),56,56,False,True
+tuning,es-lazarillo,framerate,rustcue 0.4.0,56,56,False,True
+tuning,es-don-quijote,offset,alass (874f02d),55,55,,True
+tuning,es-don-quijote,offset,rustcue 0.2.0 (d41208a),42,42,False,True
+tuning,es-don-quijote,offset,rustcue 0.4.0,42,42,False,True
+tuning,es-don-quijote,cut,alass (874f02d),55.0,6947,,True
+tuning,es-don-quijote,cut,rustcue 0.2.0 (d41208a),54.5,6947,False,True
+tuning,es-don-quijote,cut,rustcue 0.4.0,54.5,56,False,True
+tuning,es-don-quijote,ad-break,alass (874f02d),64,64,,True
+tuning,es-don-quijote,ad-break,rustcue 0.2.0 (d41208a),63,63,True,True
+tuning,es-don-quijote,ad-break,rustcue 0.4.0,63,63,False,True
+tuning,es-don-quijote,framerate,alass (874f02d),56,56,,True
+tuning,es-don-quijote,framerate,rustcue 0.2.0 (d41208a),42,42,False,True
+tuning,es-don-quijote,framerate,rustcue 0.4.0,42,42,False,True

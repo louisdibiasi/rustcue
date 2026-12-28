@@ -1,15 +1,13 @@
 # Changelog
 
-## Unreleased
-
-- Document a controlled accuracy baseline and its limitations; no alignment changes are claimed.
-- Reduce the cost of checking embedded subtitles against sampled audio while retaining the existing acceptance rules.
-
 ## 0.4.0 (unreleased)
 
-- Use a suitable embedded text subtitle as the default media reference, with an audio check and audio fallback. This changes the existing three-argument video behavior.
-- Add `--list-tracks`, `--subtitle-track`, and `--force-audio`; report the selected reference in normal and JSON output. Folder jobs use the same selection rules.
-- Document the selection limits and a controlled speed and accuracy comparison.
+- Try embedded text subtitles for media references, check their timing against audio and fall back to audio when needed. Use `--force-audio` to request audio directly.
+- Add `--list-tracks` and `--subtitle-track`. Report the selected reference in normal and JSON output. Folder jobs use the same reference selection rules.
+- Refine the cue boundary around timing jumps and check proposed audio alignments against a second speech detector. Low-confidence audio results exit with code 3 before writing in single-file mode and are skipped in folder mode.
+- Run both speech detectors during the same audio decode and share the detected spans across subtitles for the same media file in folder mode.
+- Refuse partial audio decodes that report errors. Fix track listing for media filenames that start with a dash and report missing FFmpeg or FFprobe consistently for track commands.
+- Add a reproducible accuracy corpus built from public-domain narration and document its results and limits.
 
 ## 0.3.0
 

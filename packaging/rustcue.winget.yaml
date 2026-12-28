@@ -1,6 +1,6 @@
 # Draft: replace the checksum and verify the identifier and publisher before submission.
 PackageIdentifier: REPLACE.PACKAGEID
-PackageVersion: 0.3.0
+PackageVersion: 0.4.0
 PackageLocale: en-US
 Publisher: REPLACE_PUBLISHER
 PackageName: rustcue
@@ -14,7 +14,7 @@ NestedInstallerFiles:
     PortableCommandAlias: rustcue
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/louisdibiasi/rustcue/releases/download/v0.3.0/rustcue-v0.3.0-x86_64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/louisdibiasi/rustcue/releases/download/v0.4.0/rustcue-v0.4.0-x86_64-pc-windows-msvc.zip
     InstallerSha256: REPLACE_WITH_SHA256
 ManifestType: singleton
 ManifestVersion: 1.6.0
