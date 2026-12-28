@@ -22,7 +22,6 @@ pub mod video_decoder;
 use subparse::timetypes::*;
 use subparse::{SubtitleFormat, get_subtitle_format_err, parse_bytes};
 
-pub use speech_detection::SpeechExperiment;
 pub use subtitle::{MAX_FPS, MIN_FPS};
 
 pub const PKG_VERSION: Option<&'static str> = option_env!("CARGO_PKG_VERSION");
@@ -410,41 +409,19 @@ impl VideoFileHandler {
         )
     }
 
-    pub fn open_video_file_experiment(
+    /// Decode speech with the energy detector for independent timing verification.
+    pub fn open_audio_for_review(
         file_path: &Path,
         audio_index: Option<usize>,
         progress: impl video_decoder::ProgressHandler,
-        timings: Option<&mut video_decoder::DecodeTimings>,
-        experiment: &SpeechExperiment,
     ) -> Result<Self, InputVideoError> {
-        use video_decoder::ChunkedAudioReceiver;
-        use webrtc_vad::VadMode;
-
-        match experiment {
-            SpeechExperiment::Quality => {
-                Self::open_video_file_with_mode_and_timings(file_path, audio_index, progress, VadMode::Quality, timings)
-            }
-            SpeechExperiment::Aggressive => Self::open_video_file_with_mode_and_timings(
-                file_path,
-                audio_index,
-                progress,
-                VadMode::Aggressive,
-                timings,
-            ),
-            SpeechExperiment::Energy => Self::decode_speech(
-                file_path,
-                audio_index,
-                progress,
-                timings,
-                ChunkedAudioReceiver::new(80, speech_detection::Energy::default()),
-            ),
-            #[cfg(feature = "experiment-silero")]
-            SpeechExperiment::Silero(model) => {
-                let detector = speech_detection::Silero::new(model)
-                    .map_err(|error| InputVideoErrorKind::VadAnalysisFailed.with_source(error))?;
-                Self::decode_speech(file_path, audio_index, progress, timings, detector)
-            }
-        }
+        Self::decode_speech(
+            file_path,
+            audio_index,
+            progress,
+            None,
+            video_decoder::ChunkedAudioReceiver::new(80, speech_detection::Energy::default()),
+        )
     }
 
     fn decode_speech(

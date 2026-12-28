@@ -883,19 +883,23 @@ fn missing_late_speech_warns_and_folder_sync_skips_the_file() {
     let original = timed_srt(&shifted);
     let input = scratch.file("voice.srt", &original);
     let fixed = scratch.path("fixed.srt");
-    let run = rustcue(&[&voice, &input, &fixed], &["-g"]);
-    assert_success(&run);
+    let run = rustcue(&[&voice, &input, &input], &["-g"]);
+    assert_eq!(run.status.code(), Some(3));
+    assert_eq!(fs::read_to_string(&input).unwrap(), original);
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains("warn: low confidence alignment"), "{stderr}");
     assert!(stderr.contains("--no-split"), "{stderr}");
-    let error = worst_cue_error(&fixed, &expected);
-    assert!(error <= 350, "max cue error: {error} ms");
-    fs::remove_file(&fixed).unwrap();
     let json_run = rustcue(&[&voice, &input, &fixed], &["--json", "--dry-run", "-g"]);
     assert_eq!(json_run.status.code(), Some(3));
     let result: serde_json::Value = serde_json::from_slice(&json_run.stdout).unwrap();
     assert_eq!(result["status"], "low_confidence");
     assert_eq!(result["confidence"], "low");
+    let offsets = result["offsets_ms"].as_array().unwrap();
+    assert_eq!(offsets.len(), expected.len());
+    for offset in offsets {
+        let error = (offset.as_i64().unwrap() + 3300).abs();
+        assert!(error <= 350, "cue error: {error} ms");
+    }
     assert!(!result["warnings"].as_array().unwrap().is_empty());
     assert!(!fixed.exists());
     let json_run = rustcue(&[&voice, &input, &input], &["--json", "-g"]);

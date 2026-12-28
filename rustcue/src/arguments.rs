@@ -8,9 +8,7 @@ use std::result::Result;
 use std::str::FromStr;
 
 use rustcue::errors::{InputArgumentsError, InputArgumentsErrorKind};
-use rustcue::{MAX_FPS, MIN_FPS, PKG_DESCRIPTION, PKG_NAME, PKG_VERSION, SpeechExperiment};
-
-use crate::alignment_experiment::AlignmentExperiment;
+use rustcue::{MAX_FPS, MIN_FPS, PKG_DESCRIPTION, PKG_NAME, PKG_VERSION};
 
 pub const MAX_SPEED_OPTIMIZATION: f64 = 1000.0;
 
@@ -138,9 +136,6 @@ pub struct Arguments {
 
     pub audio_index: Option<usize>,
     pub force_audio: bool,
-    pub speech_experiment: Option<SpeechExperiment>,
-    pub alignment_experiment: Option<AlignmentExperiment>,
-    pub trust_experiment: bool,
     pub subtitle_track: Option<usize>,
     pub json: bool,
     pub dry_run: bool,
@@ -178,17 +173,6 @@ pub fn command() -> Command {
             .help("List embedded subtitle tracks and their absolute stream indices"))
         .arg(Arg::new("force-audio").long("force-audio").action(ArgAction::SetTrue).conflicts_with("subtitle-track")
             .help("Use audio instead of embedded subtitles"))
-        .arg(Arg::new("experiment-vad").long("experiment-vad").hide(true)
-            .value_parser(["quality", "aggressive", "energy", "silero"])
-            .conflicts_with_all(["folder", "list-tracks", "subtitle-track"]))
-        .arg(Arg::new("experiment-silero-model").long("experiment-silero-model").hide(true)
-            .value_parser(value_parser!(PathBuf)).requires("experiment-vad")
-            .required_if_eq("experiment-vad", "silero"))
-        .arg(Arg::new("experiment-align").long("experiment-align").hide(true)
-            .value_parser(value_parser!(AlignmentExperiment))
-            .conflicts_with_all(["folder", "list-tracks", "subtitle-track", "no-split"]))
-        .arg(Arg::new("experiment-trust").long("experiment-trust").hide(true)
-            .action(ArgAction::SetTrue).conflicts_with_all(["list-tracks", "subtitle-track"]))
         .arg(Arg::new("subtitle-track").long("subtitle-track").value_name("STREAM").conflicts_with_all(["force-audio", "index"])
             .help("Use a specific embedded text subtitle by absolute FFprobe stream index"))
         .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).conflicts_with("folder")
@@ -381,23 +365,6 @@ pub fn parse_args() -> anyhow::Result<(Job, Arguments)> {
     };
 
     let no_split_mode: bool = matches.get_flag("no-split");
-    let model = matches.get_one::<PathBuf>("experiment-silero-model");
-    let detector = matches.get_one::<String>("experiment-vad").map(String::as_str);
-    anyhow::ensure!(
-        model.is_none() || detector == Some("silero"),
-        "--experiment-silero-model requires --experiment-vad silero"
-    );
-    let speech_experiment = match detector {
-        Some("quality") => Some(SpeechExperiment::Quality),
-        Some("aggressive") => Some(SpeechExperiment::Aggressive),
-        Some("energy") => Some(SpeechExperiment::Energy),
-        #[cfg(feature = "experiment-silero")]
-        Some("silero") => Some(SpeechExperiment::Silero(model.unwrap().clone())),
-        #[cfg(not(feature = "experiment-silero"))]
-        Some("silero") => anyhow::bail!("--experiment-vad silero needs a build with --features experiment-silero"),
-        _ => None,
-    };
-
     let args = Arguments {
         interval,
         split_penalty,
@@ -416,9 +383,6 @@ pub fn parse_args() -> anyhow::Result<(Job, Arguments)> {
         },
         audio_index: unpack_optional_clap_number_usize(&matches, "index")?,
         force_audio: matches.get_flag("force-audio"),
-        speech_experiment,
-        alignment_experiment: matches.get_one::<AlignmentExperiment>("experiment-align").copied(),
-        trust_experiment: matches.get_flag("experiment-trust"),
         subtitle_track: unpack_optional_clap_number_usize(&matches, "subtitle-track")?,
         json: matches.get_flag("json"),
         dry_run: matches.get_flag("dry-run"),

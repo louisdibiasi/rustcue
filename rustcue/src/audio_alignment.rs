@@ -1,101 +1,14 @@
-//! Opt-in scoring and search candidates for the tuning benchmark.
+//! Split refinement and independent verification for an audio reference.
 
 use std::collections::BTreeMap;
 
-use rustcue_core::{TimeDelta, TimeSpan, align_nosplit_prepared, prepare_spans, standard_scoring};
-
-#[derive(Clone, Copy, Debug)]
-pub enum AlignmentExperiment {
-    Dense,
-    WindowVote,
-    RobustSplit,
-}
-
-impl std::str::FromStr for AlignmentExperiment {
-    type Err = &'static str;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "dense" => Ok(Self::Dense),
-            "window-vote" => Ok(Self::WindowVote),
-            "robust-split" => Ok(Self::RobustSplit),
-            _ => Err("expected dense, window-vote or robust-split"),
-        }
-    }
-}
-
-/// Reduce the influence of merged or fragmented speech spans. In the core aligner
-/// this weight is applied in proportion to overlap, as with the ordinary score.
-pub fn dense_scoring(a: TimeDelta, b: TimeDelta) -> f64 {
-    let ratio = standard_scoring(a, b);
-    ratio * ratio
-}
+use rustcue_core::{TimeDelta, TimeSpan, prepare_spans};
 
 fn preserves_order(before: TimeSpan, after: TimeSpan, a: TimeDelta, b: TimeDelta) -> bool {
     if before.start() == after.start() {
         a == b
     } else {
         before.start() + a <= after.start() + b
-    }
-}
-
-pub fn window_vote(reference: &[TimeSpan], input: &[TimeSpan], interval: i64, seed: &[TimeDelta]) -> Vec<TimeDelta> {
-    const WINDOW_CUES: usize = 12;
-    const HOP_CUES: usize = 4;
-    if input.len() < WINDOW_CUES || !input.is_sorted_by_key(|span| span.start()) {
-        return seed.to_vec();
-    }
-
-    let reference = prepare_spans(reference);
-    let last = input.len() - WINDOW_CUES;
-    let mut estimates: Vec<_> = (0..last)
-        .step_by(HOP_CUES)
-        .chain(std::iter::once(last))
-        .filter_map(|start| {
-            let (offset, score) =
-                align_nosplit_prepared(&reference, &input[start..start + WINDOW_CUES], standard_scoring);
-            (score > 0.0).then_some((offset, start))
-        })
-        .collect();
-    estimates.sort_unstable();
-
-    // Cluster by offset before voting so ordinary VAD jitter doesn't create timing jumps.
-    let tolerance = 250 / interval;
-    let mut votes = vec![Vec::new(); input.len()];
-    let mut remaining = estimates.as_slice();
-    while let Some(&(first, _)) = remaining.first() {
-        let count = remaining.partition_point(|&(offset, _)| (offset - first).as_i64() <= tolerance);
-        let (cluster, rest) = remaining.split_at(count);
-        let offset = cluster[(count - 1) / 2].0;
-        for &(_, start) in cluster {
-            for cue in &mut votes[start..start + WINDOW_CUES] {
-                cue.push((offset, start + WINDOW_CUES / 2));
-            }
-        }
-        remaining = rest;
-    }
-
-    let proposal: Vec<_> = votes
-        .iter()
-        .enumerate()
-        .map(|(index, votes)| {
-            votes
-                .iter()
-                .max_by_key(|&&(offset, center)| {
-                    let support = votes.iter().filter(|&&(other, _)| offset == other).count();
-                    (support, std::cmp::Reverse(index.abs_diff(center)))
-                })
-                .map_or(seed[index], |&(offset, _)| offset)
-        })
-        .collect();
-    if input
-        .windows(2)
-        .zip(proposal.windows(2))
-        .all(|(cues, offsets)| preserves_order(cues[0], cues[1], offsets[0], offsets[1]))
-    {
-        proposal
-    } else {
-        seed.to_vec()
     }
 }
 
@@ -277,32 +190,6 @@ mod tests {
             review_audio(&speech, &cues),
             Some("the audio does not support the proposed timing for the matched cues")
         );
-    }
-
-    #[test]
-    fn dense_score_discounts_a_merged_speech_span() {
-        let second = TimeDelta::from_i64(1000);
-        assert_eq!(dense_scoring(second, second), 1.0);
-        assert_eq!(dense_scoring(second * 4, second), 0.0625);
-    }
-
-    #[test]
-    fn windows_recover_the_offsets_on_both_sides_of_a_cut() {
-        let reference: Vec<_> = (0..32)
-            .map(|i| {
-                let start = 1_000 + 8_000 * i + 37 * i * i;
-                span(start, start + 1_000 + 187 * (i * i % 13))
-            })
-            .collect();
-        let input: Vec<_> = reference
-            .iter()
-            .enumerate()
-            .map(|(i, &cue)| cue + TimeDelta::from_i64(if i < 16 { 800 } else { -4000 }))
-            .collect();
-        let initial = vec![TimeDelta::zero(); input.len()];
-        let offsets = window_vote(&reference, &input, 1, &initial);
-        assert_eq!(offsets[..8], [TimeDelta::from_i64(-800); 8]);
-        assert_eq!(offsets[24..], [TimeDelta::from_i64(4000); 8]);
     }
 
     #[test]

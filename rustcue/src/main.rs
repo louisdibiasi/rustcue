@@ -21,8 +21,8 @@ macro_rules! logln {
     };
 }
 
-mod alignment_experiment;
 mod arguments;
+mod audio_alignment;
 mod console;
 mod embedded;
 mod output;
@@ -63,7 +63,7 @@ fn sync_folder(folder: &Path, args: &crate::arguments::Arguments) -> anyhow::Res
         std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
         |video| {
             logln!();
-            prepare_reference_file(video, args, None)
+            prepare_reference_file(video, args, None, true)
         },
         |video, reference, subtitle, original| {
             logln!();

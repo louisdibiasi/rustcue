@@ -95,12 +95,12 @@ def case_inputs(corpus, item, output):
         yield Case(item, video, input_path, expected, variant, edits[variant])
 
 
-def measure(case, name, binary, env, timeout, flags=(), *, verify_audio=False):
+def measure(case, name, binary, env, timeout, flags=(), *, json_proposal=False):
     stem = case.input.parent / f"{case.variant}.{name}"
     output = Path(f"{stem}.srt")
     log = Path(f"{stem}.log")
-    if verify_audio:
-        flags = (*flags, "--experiment-trust", "--json")
+    if json_proposal:
+        flags = (*flags, "--json")
     row = {
         "item": case.item["id"], "language": case.item["language"],
         "split": case.item["split"], "seconds": case.item["seconds"],
@@ -119,7 +119,7 @@ def measure(case, name, binary, env, timeout, flags=(), *, verify_audio=False):
                                       if line.strip().startswith(WARNING)]
         if name != "alass":
             row["confidence_warned"] = bool(row["confidence_messages"])
-        if verify_audio and run.returncode in (0, 3):
+        if json_proposal and run.returncode in (0, 3):
             result = json.loads(run.stdout)
             Path(f"{stem}.json").write_bytes(run.stdout)
             rejected = run.returncode == 3
@@ -177,6 +177,9 @@ def main():
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=420, help="Seconds allowed per tool run")
+    parser.add_argument("--split", choices=("tuning", "held-out"), help="Only benchmark this corpus split")
+    parser.add_argument("--current-json", action="store_true",
+                        help="Score current binary's proposal even if it refuses the write")
     args = parser.parse_args()
     if args.jobs < 1 or not 0 < args.timeout < float("inf"):
         parser.error("--jobs and --timeout must be positive and finite")
@@ -190,6 +193,10 @@ def main():
     ids = [item["id"] for item in items]
     if index.get("schema") != 1 or not ids or len(set(ids)) != len(ids):
         parser.error("expected a Stage 1 index with unique item IDs")
+    if args.split:
+        items = [item for item in items if item["split"] == args.split]
+        if not items:
+            parser.error(f"corpus contains no {args.split} items")
 
     builds = {name: getattr(args, name).resolve() for name in ("alass", "v020", "current")}
     tools = {name: getattr(args, name).resolve() for name in ("ffmpeg", "ffprobe")}
@@ -202,11 +209,13 @@ def main():
         "builds": {name: identify(path, "--version") for name, path in builds.items()},
         "tools": {name: identify(path, "-version") for name, path in tools.items()},
         "confidence_warning_supported": {"alass": False, "v020": True, "current": True},
+        "current_json": args.current_json,
     }
     output.mkdir(parents=True, exist_ok=False)
     cases = [case for item in items for case in case_inputs(corpus, item, output)]
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        pending = [pool.submit(measure, case, name, path, env, args.timeout)
+        pending = [pool.submit(measure, case, name, path, env, args.timeout,
+                               json_proposal=args.current_json and name == "current")
                    for case in cases for name, path in builds.items()]
         result["rows"] = [task.result() for task in pending]
     path = output / "results.json"

@@ -125,8 +125,11 @@ def main():
             rotation = (item_index * 4 + case_index) % len(names)
             for name, verify_audio in names[rotation:] + names[:rotation]:
                 start = perf_counter()
+                flags = configs[name][2]
+                if verify_audio:
+                    flags = (*flags, "--experiment-trust")
                 row = measure(case, f"{name}.trust" if verify_audio else name, binary, env,
-                              args.timeout, configs[name][2], verify_audio=verify_audio)
+                              args.timeout, flags, json_proposal=verify_audio)
                 row["wall_s"] = perf_counter() - start
                 rows.append(row)
 

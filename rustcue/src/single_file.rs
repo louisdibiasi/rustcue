@@ -15,14 +15,13 @@ use rustcue_core::{
 
 use rustcue::errors::{InputFileErrorKind, TopLevelErrorKind, subparse_error};
 use rustcue::{
-    InputFileHandler, NoProgressInfo, ProgressInfo, SpeechExperiment, SubtitleFileHandler, VideoFileHandler,
-    alg_delta_to_delta, alg_deltas_to_timing_deltas, folder, get_subtitle_delta_groups, guess_fps_ratio,
-    is_subtitle_path, line_filter, lowercase_extension, timing_to_alg_timepoint, timings_to_alg_timespans,
-    video_decoder, write_data_to_file,
+    InputFileHandler, NoProgressInfo, ProgressInfo, SubtitleFileHandler, VideoFileHandler, alg_delta_to_delta,
+    alg_deltas_to_timing_deltas, folder, get_subtitle_delta_groups, guess_fps_ratio, is_subtitle_path, line_filter,
+    lowercase_extension, timing_to_alg_timepoint, timings_to_alg_timespans, video_decoder, write_data_to_file,
 };
 
-use crate::alignment_experiment::{AlignmentExperiment, dense_scoring, review_audio, robust_splits, window_vote};
 use crate::arguments::Arguments;
+use crate::audio_alignment::{review_audio, robust_splits};
 use crate::output::{LowConfidence, json_result};
 
 pub const MIN_SPEECH_MS: i64 = 500;
@@ -37,6 +36,7 @@ pub fn prepare_reference_file(
     path: &Path,
     args: &Arguments,
     decode_timings: Option<&mut video_decoder::DecodeTimings>,
+    verify_audio: bool,
 ) -> anyhow::Result<PreparedReference> {
     anyhow::ensure!(
         args.audio_index.is_none() || !is_subtitle_path(path),
@@ -46,25 +46,7 @@ pub fn prepare_reference_file(
         args.subtitle_track.is_none() || !is_subtitle_path(path),
         "--subtitle-track requires a media reference"
     );
-    anyhow::ensure!(
-        args.speech_experiment.is_none() || !is_subtitle_path(path),
-        "--experiment-vad requires a media reference"
-    );
-    anyhow::ensure!(
-        args.alignment_experiment.is_none() || !is_subtitle_path(path),
-        "--experiment-align requires a media reference"
-    );
-    anyhow::ensure!(
-        !args.trust_experiment || !is_subtitle_path(path),
-        "--experiment-trust requires a media reference"
-    );
-    if !is_subtitle_path(path)
-        && !args.force_audio
-        && args.audio_index.is_none()
-        && args.speech_experiment.is_none()
-        && args.alignment_experiment.is_none()
-        && !args.trust_experiment
-    {
+    if !is_subtitle_path(path) && !args.force_audio && args.audio_index.is_none() {
         match crate::embedded::choose(path, args.subtitle_track) {
             Ok(Some((file, index))) => {
                 let description = format!("embedded subtitle stream {index}");
@@ -82,25 +64,17 @@ pub fn prepare_reference_file(
             Ok(None) => (),
         }
     }
-    let progress = ProgressInfo::new(
-        500,
-        Some(format!("extracting audio from reference file '{}'...", path.display())),
-    );
-    let mut ref_file = match &args.speech_experiment {
-        Some(detector) => {
-            VideoFileHandler::open_video_file_experiment(path, args.audio_index, progress, decode_timings, detector)
-                .map(InputFileHandler::Video)
-                .map_err(|source| InputFileErrorKind::VideoFile(path.to_path_buf()).with_source(source))
-        }
-        None => InputFileHandler::open_with_timings(
-            path,
-            args.audio_index,
-            args.encoding_ref,
-            args.sub_fps_ref,
-            progress,
-            decode_timings,
+    let mut ref_file = InputFileHandler::open_with_timings(
+        path,
+        args.audio_index,
+        args.encoding_ref,
+        args.sub_fps_ref,
+        ProgressInfo::new(
+            500,
+            Some(format!("extracting audio from reference file '{}'...", path.display())),
         ),
-    }
+        decode_timings,
+    )
     .map_err(|error| {
         // Checked only now, because starting both tools takes longer than reading a short file.
         let missing_tools = (!is_subtitle_path(path)).then(video_decoder::check_tools);
@@ -136,15 +110,9 @@ pub fn prepare_reference_file(
     };
     logln!("reference: {description} ({})", path.display());
     // Prepare the check once per media file so folder jobs share it across subtitle tracks.
-    let review_audio = if args.trust_experiment && !matches!(args.speech_experiment, Some(SpeechExperiment::Energy)) {
-        let audio = VideoFileHandler::open_video_file_experiment(
-            path,
-            args.audio_index,
-            NoProgressInfo {},
-            None,
-            &SpeechExperiment::Energy,
-        )
-        .map_err(|source| InputFileErrorKind::VideoFile(path.to_path_buf()).with_source(source))?;
+    let review_audio = if verify_audio && matches!(ref_file, InputFileHandler::Video(_)) {
+        let audio = VideoFileHandler::open_audio_for_review(path, args.audio_index, NoProgressInfo {})
+            .map_err(|source| InputFileErrorKind::VideoFile(path.to_path_buf()).with_source(source))?;
         Some(audio)
     } else {
         None
@@ -176,11 +144,11 @@ pub fn sync_file(
     let total_start = Instant::now();
     if incorrect_file_path.eq(OsStr::new("_")) {
         anyhow::ensure!(
-            !args.json && !args.dry_run && args.alignment_experiment.is_none() && !args.trust_experiment,
-            "debug extraction does not support --json, --dry-run, --experiment-align or --experiment-trust"
+            !args.json && !args.dry_run,
+            "debug extraction does not support --json or --dry-run"
         );
         // DEBUG MODE FOR REFERENCE FILE WAS ACTIVATED
-        let ref_file = prepare_reference_file(reference_file_path, args, None)?.file;
+        let ref_file = prepare_reference_file(reference_file_path, args, None, false)?.file;
 
         logln!("input file path was given as '_'");
         logln!("the output file is a .srt file only containing timing information from the reference file");
@@ -236,7 +204,7 @@ pub fn sync_file(
 
     let mut decode_timings = args.timings.then(video_decoder::DecodeTimings::default);
     let ref_start = Instant::now();
-    let ref_file = prepare_reference_file(reference_file_path, args, decode_timings.as_mut())?;
+    let ref_file = prepare_reference_file(reference_file_path, args, decode_timings.as_mut(), true)?;
     let ref_total_dur = ref_start.elapsed();
     let reference_encoding = match &ref_file.file {
         InputFileHandler::Subtitle(subtitles) => subtitles
@@ -248,8 +216,8 @@ pub fn sync_file(
     synchronized.warnings.extend(input_encoding);
     synchronized.warnings.extend(reference_encoding);
     let write_start = Instant::now();
-    let blocked =
-        synchronized.max_offset_exceeded || (args.json || args.trust_experiment) && synchronized.review.is_some();
+    let blocked = synchronized.max_offset_exceeded
+        || (args.json || ref_file.review_audio.is_some()) && synchronized.review.is_some();
     let written = !args.dry_run && !blocked;
     let result = json_result(&synchronized, args, output_file_path, written, &ref_file.description);
     if written {
@@ -410,18 +378,14 @@ fn fit_media_timing(
     args: &Arguments,
     progress: impl rustcue_core::ProgressHandler,
 ) -> (Vec<AlgTimeDelta>, f64) {
-    let scoring = match args.alignment_experiment {
-        Some(AlignmentExperiment::Dense) => dense_scoring,
-        _ => standard_scoring,
-    };
     let ((deltas, split_score), (offset, fixed_score)) = std::thread::scope(|scope| {
-        let nosplit_handle = scope.spawn(|| align_nosplit(reference, input, scoring, NoProgressInfo {}));
+        let nosplit_handle = scope.spawn(|| align_nosplit(reference, input, standard_scoring, NoProgressInfo {}));
         let split_res = align(
             reference,
             input,
             args.split_penalty,
             args.speed_optimization,
-            scoring,
+            standard_scoring,
             progress,
         );
         let nosplit_res = nosplit_handle.join().expect("align_nosplit worker panicked");
@@ -626,38 +590,24 @@ pub fn synchronize(
     } else {
         &inc_aligner_timespans
     };
-    match args.alignment_experiment {
-        Some(AlignmentExperiment::WindowVote) => {
-            alg_deltas = window_vote(&ref_aligner_timespans, final_input, args.interval, &alg_deltas);
-        }
-        Some(AlignmentExperiment::RobustSplit) => {
-            alg_deltas = robust_splits(
-                &ref_aligner_timespans,
-                final_input,
-                args.interval,
-                args.split_penalty,
-                &alg_deltas,
-            );
-        }
-        _ => (),
+    let refine_splits = |speech: &[AlgTimeSpan], seed: &[AlgTimeDelta]| {
+        robust_splits(speech, final_input, args.interval, args.split_penalty, seed)
+    };
+    if matches!(ref_file, InputFileHandler::Video(_)) && !args.no_split_mode {
+        alg_deltas = refine_splits(&ref_aligner_timespans, &alg_deltas);
     }
     sync_timings.align = align_start.elapsed();
     let all_spans: Vec<AlgTimeSpan> = timings_to_alg_timespans(inc_file.timespans(), args.interval)
         .into_iter()
         .map(|span| span.scaled(fps_scaling_factor))
         .collect();
-    let all_input = has_splits(&alg_deltas).then(|| all_spans.clone());
     let reorders_cues = |deltas: &[AlgTimeDelta]| {
-        all_input.as_ref().is_some_and(|spans| {
+        has_splits(deltas) && {
             let spread = line_filter::spread_to_all_lines(deltas, inc_file.timespans(), &inc_mask);
-            timing_jumps(spans, &spread, args.interval).rewind_ms > 0
-        })
+            timing_jumps(&all_spans, &spread, args.interval).rewind_ms > 0
+        }
     };
-    if args.speech_experiment.is_none()
-        && args.alignment_experiment.is_none()
-        && matches!(ref_file, InputFileHandler::Video(_))
-        && reorders_cues(&alg_deltas)
-    {
+    if matches!(ref_file, InputFileHandler::Video(_)) && reorders_cues(&alg_deltas) {
         let retry_start = Instant::now();
         // Long, nearly continuous speech spans can conceal a bad cut boundary. Retry with a
         // stricter detector when the proposed cut sends cues backward.
@@ -675,6 +625,7 @@ pub fn synchronize(
             let speech = timings_to_alg_timespans(alternate.timespans(), args.interval);
             if speech.iter().any(|span| span.start() < span.end()) {
                 let (retry, _) = fit_media_timing(&speech, final_input, audio_end, args, NoProgressInfo {});
+                let retry = refine_splits(&speech, &retry);
                 let initial_overlap = speech_overlap(&ref_aligner_timespans, final_input, &alg_deltas).as_i64();
                 let retry_overlap = speech_overlap(&ref_aligner_timespans, final_input, &retry).as_i64();
                 if retry_overlap * 10 >= initial_overlap * 9
@@ -720,7 +671,7 @@ pub fn synchronize(
         .collect();
     let max_offset_review =
         max_offset_exceeded.then_some("the alignment would move a cue by more than --max-offset seconds");
-    let review = if args.trust_experiment {
+    let review = if let (InputFileHandler::Video(video), Some(audio)) = (ref_file, &reference.review_audio) {
         max_offset_review
             .or_else(|| {
                 (timing_jumps(&all_spans, &alg_deltas, args.interval).rewind_ms > 0)
@@ -728,7 +679,8 @@ pub fn synchronize(
             })
             .or_else(|| {
                 verify_audio_timing(
-                    reference,
+                    audio,
+                    video.timespans(),
                     inc_file.timespans(),
                     &corrected_timespans,
                     &inc_mask,
@@ -848,23 +800,17 @@ pub fn synchronize(
 }
 
 fn verify_audio_timing(
-    reference: &PreparedReference,
+    audio: &VideoFileHandler,
+    reference_speech: &[TimeSpan],
     input: &[TimeSpan],
     proposed: &[TimeSpan],
     matched: &[bool],
     offsets_ms: &[i64],
 ) -> Option<&'static str> {
-    let (speech, audio_end) = match &reference.review_audio {
-        Some(audio) => (audio.timespans(), audio.audio_end()),
-        None => match &reference.file {
-            InputFileHandler::Video(audio) => (audio.timespans(), audio.audio_end()),
-            InputFileHandler::Subtitle(_) => return Some("no audio was available to verify the proposed timing"),
-        },
-    };
     if proposed.iter().any(|span| span.start.msecs() < -1000) {
         return Some("the fit moves cues more than one second before the start of the reference");
     }
-    if let Some(end) = audio_end
+    if let Some(end) = audio.audio_end()
         && proposed.iter().any(|span| (span.start - end).msecs() > 1000)
     {
         return Some("the last cues start beyond the audio");
@@ -875,6 +821,13 @@ fn verify_audio_timing(
         .filter(|&(index, span)| matched[index] && span.start < span.end)
         .collect();
     ordered.sort_by_key(|&(index, _)| (input[index].start, input[index].end));
+    // Preserve the warning for a subtitle tail with no detected speech, even if the
+    // rest of the fit has enough supported cues to pass the independent audio check.
+    if let Some(end) = reference_speech.iter().map(|span| span.end).max()
+        && ordered.iter().any(|&(_, span)| (span.start - end).msecs() >= 5000)
+    {
+        return Some("the last cues extend beyond the detected speech or reference cues");
+    }
     let cues: Vec<_> = ordered
         .into_iter()
         .map(|(index, span)| {
@@ -884,7 +837,7 @@ fn verify_audio_timing(
             )
         })
         .collect();
-    review_audio(&timings_to_alg_timespans(speech, 1), &cues)
+    review_audio(&timings_to_alg_timespans(audio.timespans(), 1), &cues)
 }
 
 #[cfg(test)]
