@@ -1,9 +1,14 @@
-use std::path::Path;
-use std::process::Command;
+use std::io::{Read, copy, sink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
-use anyhow::{Context, bail};
-use rustcue::{InputFileHandler, SubtitleFileHandler};
+use anyhow::Context;
+use rustcue::{SubtitleFileHandler, VideoFileHandler, timings_to_alg_timespans};
 use serde::Deserialize;
+
+const MAX_AUTOMATIC_TRACKS: usize = 16;
+const MAX_PROBE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_SUBTITLE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 pub struct Probe {
@@ -20,7 +25,6 @@ pub struct Stream {
     pub index: usize,
     pub codec_type: Option<String>,
     pub codec_name: Option<String>,
-    pub channels: Option<usize>,
     #[serde(default)]
     pub disposition: Disposition,
     #[serde(default)]
@@ -46,18 +50,72 @@ fn tool(name: &str) -> std::ffi::OsString {
         .unwrap_or_else(|| name.into())
 }
 
-pub fn probe(path: &Path) -> anyhow::Result<Probe> {
-    let out = Command::new(tool("ffprobe"))
-        .args(["-v", "error", "-show_streams", "-show_format", "-of", "json"])
-        .arg(path)
-        .output()
-        .context("could not start ffprobe")?;
+fn local_media_path(path: &Path) -> anyhow::Result<PathBuf> {
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("cannot open '{}'", path.display()))?;
+    anyhow::ensure!(path.is_file(), "expected a regular media file: '{}'", path.display());
+    Ok(path)
+}
+
+fn read_tool_output(tool_name: &str, command: &mut Command, limit: u64) -> anyhow::Result<Vec<u8>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| rustcue::video_decoder::MissingToolsError::launch(tool_name, command.get_program(), error))?;
+    let mut stdout = child.stdout.take().expect("stdout was piped");
+    let mut stderr = child.stderr.take().expect("stderr was piped");
+    let (data, status, errors) = std::thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            let mut errors = Vec::new();
+            stderr.by_ref().take(64 * 1024).read_to_end(&mut errors)?;
+            copy(&mut stderr, &mut sink())?;
+            Ok::<_, std::io::Error>(errors)
+        });
+        let mut data = Vec::new();
+        let read = stdout.by_ref().take(limit + 1).read_to_end(&mut data);
+        drop(stdout);
+        if read.is_err() || data.len() as u64 > limit {
+            let _ = child.kill();
+        }
+        let status = child.wait();
+        let errors = reader.join().expect("stderr reader does not panic");
+        read?;
+        Ok::<_, std::io::Error>((data, status?, errors?))
+    })?;
     anyhow::ensure!(
-        out.status.success(),
-        "ffprobe failed: {}",
-        String::from_utf8_lossy(&out.stderr)
+        data.len() as u64 <= limit,
+        "{tool_name} output exceeds {} MiB",
+        limit / (1024 * 1024)
     );
-    serde_json::from_slice(&out.stdout).context("invalid ffprobe output")
+    anyhow::ensure!(
+        status.success(),
+        "{tool_name} failed ({status}): {}",
+        String::from_utf8_lossy(&errors)
+    );
+    let diagnostic = String::from_utf8_lossy(&errors);
+    anyhow::ensure!(
+        diagnostic.trim().is_empty(),
+        "{tool_name} reported an error: {diagnostic}"
+    );
+    Ok(data)
+}
+
+fn probe(path: &Path) -> anyhow::Result<Probe> {
+    let out = read_tool_output(
+        "ffprobe",
+        Command::new(tool("ffprobe"))
+            .args([
+                "-v", "error", "-show_entries",
+                "format=duration:stream=index,codec_type,codec_name:stream_disposition=forced,default:stream_tags=language,title",
+                "-of", "json",
+            ])
+            .arg(path),
+        MAX_PROBE_BYTES,
+    )?;
+    serde_json::from_slice(&out).context("invalid ffprobe output")
 }
 fn is_text(stream: &Stream) -> bool {
     stream.codec_type.as_deref() == Some("subtitle")
@@ -67,7 +125,7 @@ fn is_text(stream: &Stream) -> bool {
         )
 }
 pub fn list(path: &Path, json: bool) -> anyhow::Result<Option<serde_json::Value>> {
-    let metadata = probe(path)?;
+    let metadata = probe(&local_media_path(path)?)?;
     let tracks: Vec<_> = metadata.streams.iter().filter(|s| s.codec_type.as_deref() == Some("subtitle")).map(|s| serde_json::json!({"index":s.index,"codec":s.codec_name,"language":s.tags.language,"title":s.tags.title,"forced":s.disposition.forced != 0,"default":s.disposition.default != 0,"supported":is_text(s)})).collect();
     if json {
         return Ok(Some(serde_json::json!({"schema_version":1,"tracks":tracks})));
@@ -79,19 +137,16 @@ pub fn list(path: &Path, json: bool) -> anyhow::Result<Option<serde_json::Value>
 }
 
 fn extract(path: &Path, index: usize) -> anyhow::Result<SubtitleFileHandler> {
-    let out = Command::new(tool("ffmpeg"))
-        .args(["-nostdin", "-v", "error", "-i"])
-        .arg(path)
-        .args(["-map", &format!("0:{index}"), "-f", "srt", "-"])
-        .output()
-        .context("could not start ffmpeg")?;
-    anyhow::ensure!(
-        out.status.success(),
-        "cannot extract subtitle stream {index}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    anyhow::ensure!(out.stdout.len() <= 64 * 1024 * 1024, "embedded subtitle exceeds 64 MiB");
-    SubtitleFileHandler::parse_sub_file(Path::new("embedded.srt"), &out.stdout, Some(encoding_rs::UTF_8), 30.)
+    let out = read_tool_output(
+        "ffmpeg",
+        Command::new(tool("ffmpeg"))
+            .args(["-nostdin", "-v", "error", "-xerror", "-i"])
+            .arg(path)
+            .args(["-map", &format!("0:{index}"), "-f", "srt", "-"]),
+        MAX_SUBTITLE_BYTES,
+    )
+    .with_context(|| format!("cannot extract subtitle stream {index}"))?;
+    SubtitleFileHandler::parse_sub_file(Path::new("embedded.srt"), &out, Some(encoding_rs::UTF_8), 30.)
         .map_err(Into::into)
 }
 
@@ -111,92 +166,49 @@ fn reasonable(sub: &SubtitleFileHandler, duration: f64) -> bool {
     (last - first) as f64 >= duration * 1000. * 0.5 && first >= -1000 && last as f64 <= duration * 1000. + 5000.
 }
 
-// Merge expanded cue intervals once; containment is equivalent to checking every
-// cue, including overlapping and out-of-order cues.
-fn cue_intervals(sub: &SubtitleFileHandler) -> Vec<(i64, i64)> {
-    let mut intervals: Vec<_> = sub.timespans().iter().zip(sub.lines_to_match())
-        .filter(|(_, usable)| **usable)
-        .map(|(span, _)| (span.start.msecs() - 250, span.end.msecs() + 250))
-        .filter(|(start, end)| start <= end)
-        .collect();
-    intervals.sort_unstable();
-    let mut merged: Vec<(i64, i64)> = Vec::new();
-    for (start, end) in intervals {
-        if let Some(last) = merged.last_mut().filter(|last| start <= last.1) {
-            last.1 = last.1.max(end);
-        } else {
-            merged.push((start, end));
-        }
-    }
-    merged
-}
+pub fn agrees_with_audio(sub: &SubtitleFileHandler, alignment: &VideoFileHandler, audio: &VideoFileHandler) -> bool {
+    use rustcue_core::{TimeDelta, TimeSpan, get_timeline_overlap};
 
-fn contains_time(intervals: &[(i64, i64)], time: i64) -> bool {
-    let index = intervals.partition_point(|(start, _)| *start <= time);
-    index > 0 && time <= intervals[index - 1].1
-}
-
-// Check short windows distributed through the media, so a badly shifted track can be
-// rejected without decoding the entire audio. Ambiguous samples fall back to audio.
-fn agrees_with_audio(path: &Path, sub: &SubtitleFileHandler, metadata: &Probe, duration: f64) -> anyhow::Result<bool> {
-    use webrtc_vad::{SampleRate, Vad, VadMode};
-    let audio = metadata
-        .streams
+    let spans: Vec<_> = sub
+        .timespans()
         .iter()
-        .filter(|s| s.codec_type.as_deref() == Some("audio"))
-        .min_by_key(|s| s.channels.unwrap_or(usize::MAX))
-        .context("no audio stream for validation")?;
-    let mut voiced = 0usize;
-    let mut scores = [0usize; 17];
-    let intervals = cue_intervals(sub);
-    for fraction in [0.15, 0.5, 0.85] {
-        let start = (duration * fraction - 10.).max(0.);
-        let out = Command::new(tool("ffmpeg"))
-            .args(["-nostdin", "-v", "error", "-ss", &format!("{start:.3}"), "-i"])
-            .arg(path)
-            .args([
-                "-map",
-                &format!("0:{}", audio.index),
-                "-t",
-                "20",
-                "-ac",
-                "1",
-                "-ar",
-                "8000",
-                "-f",
-                "s16le",
-                "-",
-            ])
-            .output()
-            .context("cannot sample audio")?;
-        anyhow::ensure!(out.status.success(), "audio sample failed");
-        let mut vad = Vad::new_with_rate_and_mode(SampleRate::Rate8kHz, VadMode::Quality);
-        for (i, frame) in out.stdout.as_chunks::<160>().0.iter().enumerate() {
-            let samples: Vec<i16> = frame
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|v| i16::from_le_bytes([v[0], v[1]]))
-                .collect();
-            if vad.is_voice_segment(&samples).unwrap_or(false) {
-                voiced += 1;
-                let t = (start * 1000.) as i64 + i as i64 * 10;
-                for (index, score) in scores.iter_mut().enumerate() {
-                    let offset = (index as i64 - 8) * 500;
-                    if contains_time(&intervals, t - offset) {
-                        *score += 1;
-                    }
-                }
-            }
-        }
+        .zip(sub.lines_to_match())
+        .filter_map(|(&span, &usable)| (usable && span.start < span.end).then_some(span))
+        .collect();
+    if let Some(end) = audio.audio_end()
+        && spans.iter().any(|span| (span.end - end).msecs() > 1000)
+    {
+        return false;
     }
-    let near = *scores[7..=9].iter().max().unwrap();
-    let far = scores[..5].iter().chain(&scores[12..]).copied().max().unwrap();
-    Ok(voiced >= 200 && near * 2 >= voiced && near * 10 >= far * 9)
+    let mut cues = timings_to_alg_timespans(&spans, 1);
+    cues.sort_unstable_by_key(|span| (span.start(), span.end()));
+    let speech = timings_to_alg_timespans(alignment.timespans(), 1);
+    let voiced = get_timeline_overlap(&speech, &speech).as_i64();
+    if voiced < 2000 {
+        return false;
+    }
+    let padding = TimeDelta::from_i64(250);
+    let padded: Vec<_> = cues
+        .iter()
+        .map(|cue| TimeSpan::new(cue.start() - padding, cue.end() + padding))
+        .collect();
+    let close = [-500, 0, 500].into_iter().any(|shift| {
+        let shifted: Vec<_> = padded.iter().map(|&cue| cue + TimeDelta::from_i64(shift)).collect();
+        2 * get_timeline_overlap(&speech, &shifted).as_i64() >= voiced
+    });
+    if !close {
+        return false;
+    }
+    crate::audio_alignment::embedded_timing_matches(&timings_to_alg_timespans(audio.timespans(), 1), &cues)
 }
 
-pub fn choose(path: &Path, selected: Option<usize>) -> anyhow::Result<Option<(InputFileHandler, usize)>> {
-    let metadata = probe(path)?;
+pub fn choose(
+    path: &Path,
+    selected: Option<usize>,
+    mut verify: impl FnMut(&SubtitleFileHandler) -> Option<bool>,
+) -> anyhow::Result<Option<(SubtitleFileHandler, usize)>> {
+    let path = local_media_path(path)?;
+    let metadata = probe(&path)?;
     let duration = metadata
         .format
         .as_ref()
@@ -211,47 +223,30 @@ pub fn choose(path: &Path, selected: Option<usize>) -> anyhow::Result<Option<(In
             .iter()
             .find(|s| s.index == index)
             .context("selected stream is missing or is not a supported text subtitle")?;
-        let sub = extract(path, stream.index)?;
+        let sub = extract(&path, stream.index)?;
         anyhow::ensure!(
             sub.timespans().iter().any(|s| s.start < s.end),
             "selected subtitle track has no usable cues"
         );
-        return Ok(Some((InputFileHandler::Subtitle(Box::new(sub)), index)));
+        return Ok(Some((sub, index)));
     }
-    for stream in candidates {
+    let eligible = candidates.into_iter().filter(|stream| {
         let title = stream.tags.title.as_deref().unwrap_or("").to_lowercase();
-        if stream.disposition.forced != 0 || ["forced", "signs", "sign only"].iter().any(|s| title.contains(s)) {
-            continue;
-        }
-        let Ok(sub) = extract(path, stream.index) else {
-            continue;
+        stream.disposition.forced == 0 && !["forced", "signs", "sign only"].iter().any(|s| title.contains(s))
+    });
+    for stream in eligible.take(MAX_AUTOMATIC_TRACKS) {
+        let sub = match extract(&path, stream.index) {
+            Ok(sub) => sub,
+            Err(error) if error.is::<rustcue::video_decoder::MissingToolsError>() => return Err(error),
+            Err(_) => continue,
         };
-        if reasonable(&sub, duration) && agrees_with_audio(path, &sub, &metadata, duration).unwrap_or(false) {
-            return Ok(Some((InputFileHandler::Subtitle(Box::new(sub)), stream.index)));
-        }
-    }
-    if selected.is_some() {
-        bail!("selected track could not be used");
-    }
-    Ok(None)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn interval_lookup_matches_cue_scan_for_overlaps_and_shifts() {
-        let input = b"1\n00:00:05,000 --> 00:00:07,000\nOne\n\n2\n00:00:01,000 --> 00:00:03,000\nTwo\n\n3\n00:00:02,500 --> 00:00:05,100\nThree\n\n4\n00:00:10,000 --> 00:00:11,000\nFour\n\n";
-        let sub = SubtitleFileHandler::parse_sub_file(Path::new("test.srt"), input, Some(encoding_rs::UTF_8), 30.).unwrap();
-        let intervals = cue_intervals(&sub);
-        for time in -5000..16000 {
-            for offset in (-4000..=4000).step_by(500) {
-                let expected = sub.timespans().iter().zip(sub.lines_to_match()).any(|(s, yes)| {
-                    *yes && time >= s.start.msecs() + offset - 250 && time <= s.end.msecs() + offset + 250
-                });
-                assert_eq!(contains_time(&intervals, time - offset), expected, "time={time}, offset={offset}");
+        if reasonable(&sub, duration) {
+            match verify(&sub) {
+                Some(true) => return Ok(Some((sub, stream.index))),
+                Some(false) => (),
+                None => break, // No verifiable audio for any of the candidates.
             }
         }
     }
+    Ok(None)
 }

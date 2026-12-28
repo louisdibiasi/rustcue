@@ -193,6 +193,14 @@ pub struct MissingToolsError {
     missing: String,
 }
 
+impl MissingToolsError {
+    pub fn launch(program: &str, path: &std::ffi::OsStr, error: std::io::Error) -> Self {
+        Self {
+            missing: format!("{program} ('{}': {error})", Path::new(path).display()),
+        }
+    }
+}
+
 /// Checks that ffmpeg and ffprobe can be started, to explain why a file could not be read.
 pub fn check_tools() -> Result<(), MissingToolsError> {
     let missing: Vec<String> = [("ffmpeg", ffmpeg_path()), ("ffprobe", ffprobe_path())]
@@ -320,6 +328,8 @@ impl VideoDecoderFFmpegBinary {
             OsString::from("-v"),
             OsString::from("error"),
             OsString::from("-nostdin"),
+            // FFmpeg can otherwise return success after dropping corrupt packets.
+            OsString::from("-xerror"),
             // Keep the selected track on the same timeline as the video.
             OsString::from("-copyts"),
             OsString::from("-start_at_zero"),
@@ -457,8 +467,20 @@ impl VideoDecoderFFmpegBinary {
         if let (Some(t), Some(start)) = (timings, wait_start) {
             t.ffmpeg_wait += start.elapsed();
         }
+        let stderr_data = stderr_reader
+            .join()
+            .expect("reading stderr does not panic")
+            .map_err(|source| DecoderErrorKind::ReadError.with_source(source))?;
+        let stderr_str = String::from_utf8_lossy(&stderr_data);
         match exit_code {
             Some(0) => {
+                // With -v error, even a zero exit may report a damaged input and partial audio.
+                if !stderr_str.trim().is_empty() {
+                    return Err(DecoderErrorKind::ProcessErrorMessage {
+                        msg: stderr_str.into_owned(),
+                    }
+                    .into());
+                }
                 if leftover.is_some() {
                     return Err(DecoderErrorKind::IncompleteSample.into());
                 }
@@ -473,18 +495,15 @@ impl VideoDecoderFFmpegBinary {
                     code,
                 };
 
-                let stderr_data = stderr_reader
-                    .join()
-                    .expect("reading stderr does not panic")
-                    .map_err(|source| DecoderErrorKind::ReadError.with_source(source))?;
-
-                let stderr_str: String = String::from_utf8_lossy(&stderr_data).into();
-
                 if stderr_str.is_empty() {
                     Err(error_code_err.into())
                 } else {
-                    Err(error_code_err
-                        .with_source(DecoderErrorKind::ProcessErrorMessage { msg: stderr_str }.into_error()))
+                    Err(error_code_err.with_source(
+                        DecoderErrorKind::ProcessErrorMessage {
+                            msg: stderr_str.into_owned(),
+                        }
+                        .into_error(),
+                    ))
                 }
             }
         }
@@ -586,15 +605,17 @@ mod tests {
 
     #[test]
     fn drains_stderr_while_reading_audio() {
-        let samples = extract_from_test_binary(&[
+        let error = extract_from_test_binary(&[
             "--exact",
             "video_decoder::ffmpeg_binary::tests::noisy_fake_ffmpeg",
             "--ignored",
             "--nocapture",
         ])
-        .unwrap();
+        .unwrap_err();
 
-        assert!(samples >= 500_000, "{samples}");
+        let diagnostic = error.to_string();
+        assert!(diagnostic.starts_with("stderr: w"));
+        assert_eq!(diagnostic.len(), "stderr: ".len() + STDERR_KEPT_BYTES as usize);
     }
 
     #[test]

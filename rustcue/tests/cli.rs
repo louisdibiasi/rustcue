@@ -1533,3 +1533,248 @@ fn supported_embedded_text_codecs_in_video_containers() {
         );
     }
 }
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn rejects_an_embedded_track_with_a_bad_section_between_audio_samples() {
+    let scratch = Scratch::new("embedded-local-error");
+    let speech: Vec<_> = (0..44).map(|n| (2 + n * 4, 4 + n * 4)).collect();
+    let cues: Vec<_> = speech
+        .iter()
+        .map(|&(a, b)| (i64::from(a) * 1000, i64::from(b) * 1000))
+        .collect();
+    let mut bad = cues.clone();
+    for (start, end) in &mut bad[10..19] {
+        *start += 2000;
+        *end += 2000;
+    }
+    let wav = scratch.path("voice.wav");
+    fs::write(&wav, wav_with_speech(&speech, 180)).unwrap();
+    let track = scratch.file("wrong.srt", &timed_srt(&bad));
+    let input = scratch.file("input.srt", &timed_srt(&cues));
+    let video = scratch.path("movie.mkv");
+    let ffmpeg = std::env::var_os("RUSTCUE_FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into());
+    let generated = Command::new(ffmpeg)
+        .args(["-v", "error", "-i"])
+        .arg(&wav)
+        .arg("-i")
+        .arg(&track)
+        .args(["-map", "0:a", "-map", "1:s", "-c", "copy"])
+        .arg(&video)
+        .output()
+        .unwrap();
+    assert_success(&generated);
+    let output = scratch.path("out.srt");
+    let result = rustcue(&[&video, &input, &output], &["--json", "--no-split", "-g"]);
+    assert_success(&result);
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["reference"], "audio");
+    assert!(worst_cue_error(&output, &cues) <= 200);
+}
+
+#[test]
+#[ignore = "needs ffprobe; run with --include-ignored"]
+fn lists_tracks_for_a_filename_beginning_with_a_dash() {
+    let scratch = Scratch::new("embedded-relative-path");
+    fs::write(scratch.path("-voice.wav"), wav_with_speech(&[(1, 3)], 4)).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_rustcue"))
+        .current_dir(&scratch.0)
+        .args(["--list-tracks=-voice.wav", "--json"])
+        .output()
+        .unwrap();
+    assert_success(&result);
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["tracks"], serde_json::json!([]));
+}
+
+#[test]
+fn list_tracks_reports_an_unavailable_probe() {
+    let scratch = Scratch::new("list-tracks-missing-tool");
+    let media = scratch.file("movie.mkv", "");
+    let result = Command::new(env!("CARGO_BIN_EXE_rustcue"))
+        .arg("--list-tracks")
+        .arg(media)
+        .arg("--json")
+        .env("RUSTCUE_FFPROBE_PATH", scratch.path("missing-tool"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["exit_code"], 4);
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn explicit_selection_reports_an_unavailable_extractor() {
+    let scratch = Scratch::new("explicit-track-missing-tool");
+    let cues = [(2000, 4000), (7000, 9000)];
+    let sub = scratch.file("input.srt", &timed_srt(&cues));
+    let media = scratch.path("subtitles.mkv");
+    let ffmpeg = std::env::var_os("RUSTCUE_FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into());
+    let generated = Command::new(ffmpeg)
+        .args(["-v", "error", "-i"])
+        .arg(&sub)
+        .args(["-c:s", "srt"])
+        .arg(&media)
+        .output()
+        .unwrap();
+    assert_success(&generated);
+    let output = scratch.file("out.srt", "existing subtitle");
+    let result = Command::new(env!("CARGO_BIN_EXE_rustcue"))
+        .args([&media, &sub, &output])
+        .args(["--subtitle-track", "0", "--json"])
+        .env("RUSTCUE_FFMPEG_PATH", scratch.path("missing-tool"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read_to_string(output).unwrap(), "existing subtitle");
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn limits_automatic_track_attempts_but_allows_an_explicit_late_track() {
+    let scratch = Scratch::new("many-embedded-tracks");
+    let speech: Vec<_> = (0..14).map(|n| (2 + n * 4, 4 + n * 4)).collect();
+    let cues: Vec<_> = speech
+        .iter()
+        .map(|&(a, b)| (i64::from(a) * 1000, i64::from(b) * 1000))
+        .collect();
+    let wav = scratch.path("voice.wav");
+    fs::write(&wav, wav_with_speech(&speech, 60)).unwrap();
+    let sparse = scratch.file("sparse.srt", &timed_srt(&cues[..2]));
+    let good = scratch.file("input.srt", &timed_srt(&cues));
+    let media = scratch.path("movie.mkv");
+    let ffmpeg = std::env::var_os("RUSTCUE_FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into());
+    let mut generate = Command::new(ffmpeg);
+    generate
+        .args(["-v", "error", "-i"])
+        .arg(wav)
+        .arg("-i")
+        .arg(sparse)
+        .arg("-i")
+        .arg(&good)
+        .args(["-map", "0:a"]);
+    for _ in 0..17 {
+        generate.args(["-map", "1:s"]);
+    }
+    assert_success(
+        &generate
+            .args(["-map", "2:s", "-c", "copy"])
+            .arg(&media)
+            .output()
+            .unwrap(),
+    );
+    let listed = rustcue(&[], &["--list-tracks", media.to_str().unwrap(), "--json"]);
+    assert_success(&listed);
+    let listing: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(listing["tracks"].as_array().unwrap().len(), 18);
+    assert_eq!(listing["tracks"][17]["index"], 18);
+
+    let output = scratch.path("out.srt");
+    for (flags, reference) in [
+        (&["--json", "--no-split", "-g"][..], "audio"),
+        (
+            &["--json", "--no-split", "-g", "--subtitle-track", "18"][..],
+            "embedded subtitle stream 18",
+        ),
+    ] {
+        let result = rustcue(&[&media, &good, &output], flags);
+        assert_success(&result);
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(json["reference"], reference);
+        assert!(worst_cue_error(&output, &cues) <= 200);
+    }
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn truncated_audio_does_not_replace_an_existing_subtitle() {
+    let scratch = Scratch::new("truncated-audio");
+    let speech = [(2, 4), (7, 9), (13, 16), (20, 22)];
+    let cues = [(2000, 4000), (7000, 9000), (13000, 16000), (20000, 22000)];
+    let mut wav = wav_with_speech(&speech, 28);
+    wav.truncate(wav.len() - 101);
+    let audio = scratch.path("truncated.wav");
+    fs::write(&audio, wav).unwrap();
+    let input = scratch.file("input.srt", &timed_srt(&cues));
+    let output = scratch.file("out.srt", "existing subtitle");
+    let result = rustcue(
+        &[&audio, &input, &output],
+        &["--json", "--force-audio", "--no-split", "-g"],
+    );
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read_to_string(output).unwrap(), "existing subtitle");
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn incomplete_matroska_does_not_replace_an_existing_subtitle() {
+    let scratch = Scratch::new("truncated-matroska");
+    let audio = scratch.path("voice.wav");
+    fs::write(&audio, wav_with_speech(&[(2, 4), (7, 9), (13, 16)], 28)).unwrap();
+    let ffmpeg = std::env::var_os("RUSTCUE_FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into());
+    let media = scratch.path("complete.mkv");
+    assert_success(
+        &Command::new(ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(audio)
+            .args(["-c", "copy"])
+            .arg(&media)
+            .output()
+            .unwrap(),
+    );
+    let mut data = fs::read(media).unwrap();
+    data.truncate(data.len() * 3 / 4 + 1);
+    let truncated = scratch.path("truncated.mkv");
+    fs::write(&truncated, data).unwrap();
+    let input = scratch.file("input.srt", &timed_srt(&[(2000, 4000), (7000, 9000), (13000, 16000)]));
+    let output = scratch.file("out.srt", "existing subtitle");
+    let result = rustcue(&[&truncated, &input, &output], &["--json", "--no-split", "-g"]);
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read_to_string(output).unwrap(), "existing subtitle");
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn rejects_a_cue_ending_well_after_the_audio() {
+    let scratch = Scratch::new("cue-past-audio");
+    let speech = [(2, 4), (7, 9), (13, 16), (20, 24)];
+    let audio = scratch.path("voice.wav");
+    fs::write(&audio, wav_with_speech(&speech, 24)).unwrap();
+    let input = scratch.file(
+        "input.srt",
+        &timed_srt(&[(2000, 4000), (7000, 9000), (13000, 16000), (20000, 28000)]),
+    );
+    let output = scratch.file("out.srt", "existing subtitle");
+    let result = rustcue(
+        &[&audio, &input, &output],
+        &["--json", "--force-audio", "--no-split", "-g"],
+    );
+    assert_eq!(
+        result.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read_to_string(output).unwrap(), "existing subtitle");
+}

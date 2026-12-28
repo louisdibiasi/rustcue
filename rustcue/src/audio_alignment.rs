@@ -96,6 +96,35 @@ fn cue_score(reference: &[TimeSpan], cue: TimeSpan, edge_tolerance: f64) -> f64 
     0.75 * coverage / duration + 0.25 * edges
 }
 
+/// Check the embedded track at its original timestamps across the whole audio timeline.
+pub fn embedded_timing_matches(speech: &[TimeSpan], cues: &[TimeSpan]) -> bool {
+    let unchanged: Vec<_> = cues.iter().map(|&cue| (cue, TimeDelta::zero())).collect();
+    if review_audio(speech, &unchanged).is_some() {
+        return false;
+    }
+
+    let speech = prepare_spans(speech);
+    let score = |cue| cue_score(&speech, cue, 500.0);
+    // Compare alternatives in overlapping groups as well as checking overall support.
+    // A track from a different cut can fit the start and end while drifting in one scene.
+    const WINDOW_CUES: usize = 8;
+    let last_start = cues.len().saturating_sub(WINDOW_CUES);
+    (0..last_start)
+        .step_by(WINDOW_CUES / 2)
+        .chain([last_start])
+        .all(|start| {
+            let window = &cues[start..(start + WINDOW_CUES).min(cues.len())];
+            let current = window.iter().copied().map(score).sum::<f64>() / window.len() as f64;
+            [-4000, -3000, -2000, -1500, 1500, 2000, 3000, 4000]
+                .into_iter()
+                .all(|shift_ms| {
+                    let shift = TimeDelta::from_i64(shift_ms);
+                    let shifted = window.iter().map(|&cue| score(cue + shift)).sum::<f64>() / window.len() as f64;
+                    shifted < 0.5 || shifted - current < 0.15
+                })
+        })
+}
+
 /// Verify the proposed timing against speech detected for review, before applying it.
 /// Cue times and offsets are in milliseconds, with cues ordered by their input starts.
 pub fn review_audio(speech: &[TimeSpan], cues: &[(TimeSpan, TimeDelta)]) -> Option<&'static str> {

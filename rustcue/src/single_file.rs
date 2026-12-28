@@ -35,7 +35,7 @@ pub struct PreparedReference {
 pub fn prepare_reference_file(
     path: &Path,
     args: &Arguments,
-    decode_timings: Option<&mut video_decoder::DecodeTimings>,
+    mut decode_timings: Option<&mut video_decoder::DecodeTimings>,
     verify_audio: bool,
 ) -> anyhow::Result<PreparedReference> {
     anyhow::ensure!(
@@ -46,13 +46,28 @@ pub fn prepare_reference_file(
         args.subtitle_track.is_none() || !is_subtitle_path(path),
         "--subtitle-track requires a media reference"
     );
+    let extract_audio = |timings| {
+        let progress = ProgressInfo::new(
+            500,
+            Some(format!("extracting audio from reference file '{}'...", path.display())),
+        );
+        VideoFileHandler::open_video_file_with_review(path, args.audio_index, progress, timings)
+    };
+    let mut decoded_audio = None;
     if !is_subtitle_path(path) && !args.force_audio && args.audio_index.is_none() {
-        match crate::embedded::choose(path, args.subtitle_track) {
-            Ok(Some((file, index))) => {
+        let selected = crate::embedded::choose(path, args.subtitle_track, |subtitle| {
+            let (alignment, review) = decoded_audio
+                .get_or_insert_with(|| extract_audio(decode_timings.take()))
+                .as_ref()
+                .ok()?;
+            Some(crate::embedded::agrees_with_audio(subtitle, alignment, review))
+        });
+        match selected {
+            Ok(Some((subtitles, index))) => {
                 let description = format!("embedded subtitle stream {index}");
                 logln!("reference: {description} ({})", path.display());
                 return Ok(PreparedReference {
-                    file,
+                    file: InputFileHandler::Subtitle(Box::new(subtitles)),
                     description,
                     review_audio: None,
                 });
@@ -64,13 +79,13 @@ pub fn prepare_reference_file(
             Ok(None) => (),
         }
     }
-    let progress = ProgressInfo::new(
-        500,
-        Some(format!("extracting audio from reference file '{}'...", path.display())),
-    );
-    let (mut ref_file, review_audio) = if verify_audio && !is_subtitle_path(path) {
+    let (mut ref_file, review_audio) = if let Some(audio) = decoded_audio {
+        audio
+            .map(|(alignment, review)| (InputFileHandler::Video(alignment), verify_audio.then_some(review)))
+            .map_err(|source| InputFileErrorKind::VideoFile(path.to_path_buf()).with_source(source))
+    } else if verify_audio && !is_subtitle_path(path) {
         // Keep both detectors independent and share one PCM stream and one frame boundary.
-        VideoFileHandler::open_video_file_with_review(path, args.audio_index, progress, decode_timings)
+        extract_audio(decode_timings)
             .map(|(alignment, review)| (InputFileHandler::Video(alignment), Some(review)))
             .map_err(|source| InputFileErrorKind::VideoFile(path.to_path_buf()).with_source(source))
     } else {
@@ -79,7 +94,10 @@ pub fn prepare_reference_file(
             args.audio_index,
             args.encoding_ref,
             args.sub_fps_ref,
-            progress,
+            ProgressInfo::new(
+                500,
+                Some(format!("extracting audio from reference file '{}'...", path.display())),
+            ),
             decode_timings,
         )
         .map(|file| (file, None))
@@ -812,9 +830,9 @@ fn verify_audio_timing(
         return Some("the fit moves cues more than one second before the start of the reference");
     }
     if let Some(end) = audio.audio_end()
-        && proposed.iter().any(|span| (span.start - end).msecs() > 1000)
+        && proposed.iter().any(|span| (span.end - end).msecs() > 1000)
     {
-        return Some("the last cues start beyond the audio");
+        return Some("the corrected cues extend beyond the audio");
     }
     let mut ordered: Vec<_> = proposed
         .iter()
