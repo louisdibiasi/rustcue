@@ -20,6 +20,7 @@ use rustcue::{
     lowercase_extension, timing_to_alg_timepoint, timings_to_alg_timespans, video_decoder, write_data_to_file,
 };
 
+use crate::alignment_experiment::{AlignmentExperiment, dense_scoring, robust_splits, window_vote};
 use crate::arguments::Arguments;
 use crate::output::{LowConfidence, json_result};
 
@@ -47,7 +48,16 @@ pub fn prepare_reference_file(
         args.speech_experiment.is_none() || !is_subtitle_path(path),
         "--experiment-vad requires a media reference"
     );
-    if !is_subtitle_path(path) && !args.force_audio && args.audio_index.is_none() && args.speech_experiment.is_none() {
+    anyhow::ensure!(
+        args.alignment_experiment.is_none() || !is_subtitle_path(path),
+        "--experiment-align requires a media reference"
+    );
+    if !is_subtitle_path(path)
+        && !args.force_audio
+        && args.audio_index.is_none()
+        && args.speech_experiment.is_none()
+        && args.alignment_experiment.is_none()
+    {
         match crate::embedded::choose(path, args.subtitle_track) {
             Ok(Some((file, index))) => {
                 let description = format!("embedded subtitle stream {index}");
@@ -140,8 +150,8 @@ pub fn sync_file(
     let total_start = Instant::now();
     if incorrect_file_path.eq(OsStr::new("_")) {
         anyhow::ensure!(
-            !args.json && !args.dry_run,
-            "debug extraction does not support --json or --dry-run"
+            !args.json && !args.dry_run && args.alignment_experiment.is_none(),
+            "debug extraction does not support --json, --dry-run or --experiment-align"
         );
         // DEBUG MODE FOR REFERENCE FILE WAS ACTIVATED
         let ref_file = prepare_reference_file(reference_file_path, args, None)?.file;
@@ -375,14 +385,18 @@ fn fit_media_timing(
     args: &Arguments,
     progress: impl rustcue_core::ProgressHandler,
 ) -> (Vec<AlgTimeDelta>, f64) {
+    let scoring = match args.alignment_experiment {
+        Some(AlignmentExperiment::Dense) => dense_scoring,
+        _ => standard_scoring,
+    };
     let ((deltas, split_score), (offset, fixed_score)) = std::thread::scope(|scope| {
-        let nosplit_handle = scope.spawn(|| align_nosplit(reference, input, standard_scoring, NoProgressInfo {}));
+        let nosplit_handle = scope.spawn(|| align_nosplit(reference, input, scoring, NoProgressInfo {}));
         let split_res = align(
             reference,
             input,
             args.split_penalty,
             args.speed_optimization,
-            standard_scoring,
+            scoring,
             progress,
         );
         let nosplit_res = nosplit_handle.join().expect("align_nosplit worker panicked");
@@ -580,14 +594,28 @@ pub fn synchronize(
         )
         .0
     };
-    sync_timings.align = align_start.elapsed();
-
     let fps_scaling_factor = ratio_index.map_or(1., |index| ratios[index]);
     let final_input = if ratio_index.is_some() {
         input
     } else {
         &inc_aligner_timespans
     };
+    match args.alignment_experiment {
+        Some(AlignmentExperiment::WindowVote) => {
+            alg_deltas = window_vote(&ref_aligner_timespans, final_input, args.interval, &alg_deltas);
+        }
+        Some(AlignmentExperiment::RobustSplit) => {
+            alg_deltas = robust_splits(
+                &ref_aligner_timespans,
+                final_input,
+                args.interval,
+                args.split_penalty,
+                &alg_deltas,
+            );
+        }
+        _ => (),
+    }
+    sync_timings.align = align_start.elapsed();
     let all_spans: Vec<AlgTimeSpan> = timings_to_alg_timespans(inc_file.timespans(), args.interval)
         .into_iter()
         .map(|span| span.scaled(fps_scaling_factor))
@@ -599,7 +627,10 @@ pub fn synchronize(
             timing_jumps(spans, &spread, args.interval).rewind_ms > 0
         })
     };
-    if args.speech_experiment.is_none() && matches!(ref_file, InputFileHandler::Video(_)) && reorders_cues(&alg_deltas)
+    if args.speech_experiment.is_none()
+        && args.alignment_experiment.is_none()
+        && matches!(ref_file, InputFileHandler::Video(_))
+        && reorders_cues(&alg_deltas)
     {
         let retry_start = Instant::now();
         // Long, nearly continuous speech spans can conceal a bad cut boundary. Retry with a

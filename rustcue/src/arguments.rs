@@ -10,6 +10,8 @@ use std::str::FromStr;
 use rustcue::errors::{InputArgumentsError, InputArgumentsErrorKind};
 use rustcue::{MAX_FPS, MIN_FPS, PKG_DESCRIPTION, PKG_NAME, PKG_VERSION, SpeechExperiment};
 
+use crate::alignment_experiment::AlignmentExperiment;
+
 pub const MAX_SPEED_OPTIMIZATION: f64 = 1000.0;
 
 /// Does reading, parsing and nice error handling for a f64 clap parameter.
@@ -137,6 +139,7 @@ pub struct Arguments {
     pub audio_index: Option<usize>,
     pub force_audio: bool,
     pub speech_experiment: Option<SpeechExperiment>,
+    pub alignment_experiment: Option<AlignmentExperiment>,
     pub subtitle_track: Option<usize>,
     pub json: bool,
     pub dry_run: bool,
@@ -180,6 +183,9 @@ pub fn command() -> Command {
         .arg(Arg::new("experiment-silero-model").long("experiment-silero-model").hide(true)
             .value_parser(value_parser!(PathBuf)).requires("experiment-vad")
             .required_if_eq("experiment-vad", "silero"))
+        .arg(Arg::new("experiment-align").long("experiment-align").hide(true)
+            .value_parser(value_parser!(AlignmentExperiment))
+            .conflicts_with_all(["folder", "list-tracks", "subtitle-track", "no-split"]))
         .arg(Arg::new("subtitle-track").long("subtitle-track").value_name("STREAM").conflicts_with_all(["force-audio", "index"])
             .help("Use a specific embedded text subtitle by absolute FFprobe stream index"))
         .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).conflicts_with("folder")
@@ -408,6 +414,7 @@ pub fn parse_args() -> anyhow::Result<(Job, Arguments)> {
         audio_index: unpack_optional_clap_number_usize(&matches, "index")?,
         force_audio: matches.get_flag("force-audio"),
         speech_experiment,
+        alignment_experiment: matches.get_one::<AlignmentExperiment>("experiment-align").copied(),
         subtitle_track: unpack_optional_clap_number_usize(&matches, "subtitle-track")?,
         json: matches.get_flag("json"),
         dry_run: matches.get_flag("dry-run"),

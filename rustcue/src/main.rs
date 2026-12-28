@@ -21,6 +21,7 @@ macro_rules! logln {
     };
 }
 
+mod alignment_experiment;
 mod arguments;
 mod console;
 mod embedded;
