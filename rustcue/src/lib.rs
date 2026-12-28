@@ -5,7 +5,7 @@ use std::cmp::{max, min};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::result::Result;
 
 use errors::*;
@@ -424,6 +424,23 @@ impl VideoFileHandler {
         )
     }
 
+    /// Run both speech detectors over the same decoded audio stream.
+    pub fn open_video_file_with_review(
+        file_path: &Path,
+        audio_index: Option<usize>,
+        progress: impl video_decoder::ProgressHandler,
+        timings: Option<&mut video_decoder::DecodeTimings>,
+    ) -> Result<(Self, Self), InputVideoError> {
+        let (alignment_frames, review_frames) = Self::decode_frames(
+            file_path,
+            audio_index,
+            progress,
+            timings,
+            video_decoder::ChunkedAudioReceiver::new(80, speech_detection::AlignmentAndReview::new()),
+        )?;
+        Ok((Self::from_frames(alignment_frames), Self::from_frames(review_frames)))
+    }
+
     fn decode_speech(
         file_path: &Path,
         audio_index: Option<usize>,
@@ -431,15 +448,27 @@ impl VideoFileHandler {
         timings: Option<&mut video_decoder::DecodeTimings>,
         detector: impl video_decoder::AudioReceiver<Output = Vec<bool>, Error = InputVideoError>,
     ) -> Result<Self, InputVideoError> {
-        let vad_buffer =
-            video_decoder::VideoDecoder::decode_with_timings(file_path, audio_index, detector, progress, timings)
-                .map_err(|source| {
-                    InputVideoErrorKind::FailedToDecode {
-                        path: PathBuf::from(file_path),
-                    }
-                    .with_source(source)
-                })?;
+        Self::decode_frames(file_path, audio_index, progress, timings, detector).map(Self::from_frames)
+    }
 
+    fn decode_frames<T>(
+        file_path: &Path,
+        audio_index: Option<usize>,
+        progress: impl video_decoder::ProgressHandler,
+        timings: Option<&mut video_decoder::DecodeTimings>,
+        detector: impl video_decoder::AudioReceiver<Output = T, Error = InputVideoError>,
+    ) -> Result<T, InputVideoError> {
+        video_decoder::VideoDecoder::decode_with_timings(file_path, audio_index, detector, progress, timings).map_err(
+            |source| {
+                InputVideoErrorKind::FailedToDecode {
+                    path: file_path.to_path_buf(),
+                }
+                .with_source(source)
+            },
+        )
+    }
+
+    fn from_frames(vad_buffer: Vec<bool>) -> Self {
         let audio_end = Some(TimePoint::from_msecs(vad_buffer.len() as i64 * 10));
         let mut voice_segments: Vec<(i64, i64)> = Vec::new();
         let mut voice_segment_start: i64 = 0;
@@ -474,10 +503,10 @@ impl VideoFileHandler {
             })
             .collect();
 
-        Ok(VideoFileHandler {
+        VideoFileHandler {
             subparse_timespans,
             audio_end,
-        })
+        }
     }
 
     pub fn filter_with_min_span_length_ms(&mut self, min_vad_span_length_ms: i64) {

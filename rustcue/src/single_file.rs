@@ -64,17 +64,26 @@ pub fn prepare_reference_file(
             Ok(None) => (),
         }
     }
-    let mut ref_file = InputFileHandler::open_with_timings(
-        path,
-        args.audio_index,
-        args.encoding_ref,
-        args.sub_fps_ref,
-        ProgressInfo::new(
-            500,
-            Some(format!("extracting audio from reference file '{}'...", path.display())),
-        ),
-        decode_timings,
-    )
+    let progress = ProgressInfo::new(
+        500,
+        Some(format!("extracting audio from reference file '{}'...", path.display())),
+    );
+    let (mut ref_file, review_audio) = if verify_audio && !is_subtitle_path(path) {
+        // Keep both detectors independent and share one PCM stream and one frame boundary.
+        VideoFileHandler::open_video_file_with_review(path, args.audio_index, progress, decode_timings)
+            .map(|(alignment, review)| (InputFileHandler::Video(alignment), Some(review)))
+            .map_err(|source| InputFileErrorKind::VideoFile(path.to_path_buf()).with_source(source))
+    } else {
+        InputFileHandler::open_with_timings(
+            path,
+            args.audio_index,
+            args.encoding_ref,
+            args.sub_fps_ref,
+            progress,
+            decode_timings,
+        )
+        .map(|file| (file, None))
+    }
     .map_err(|error| {
         // Checked only now, because starting both tools takes longer than reading a short file.
         let missing_tools = (!is_subtitle_path(path)).then(video_decoder::check_tools);
@@ -109,14 +118,6 @@ pub fn prepare_reference_file(
         "audio".to_string()
     };
     logln!("reference: {description} ({})", path.display());
-    // Prepare the check once per media file so folder jobs share it across subtitle tracks.
-    let review_audio = if verify_audio && matches!(ref_file, InputFileHandler::Video(_)) {
-        let audio = VideoFileHandler::open_audio_for_review(path, args.audio_index, NoProgressInfo {})
-            .map_err(|source| InputFileErrorKind::VideoFile(path.to_path_buf()).with_source(source))?;
-        Some(audio)
-    } else {
-        None
-    };
     Ok(PreparedReference {
         file: ref_file,
         description,

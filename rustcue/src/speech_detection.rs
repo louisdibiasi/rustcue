@@ -37,6 +37,34 @@ impl AudioReceiver for WebRtc {
     }
 }
 
+pub(crate) struct AlignmentAndReview {
+    alignment: WebRtc,
+    review: Energy,
+}
+
+impl AlignmentAndReview {
+    pub(crate) fn new() -> Self {
+        Self {
+            alignment: WebRtc::new(VadMode::Quality),
+            review: Energy::default(),
+        }
+    }
+}
+
+impl AudioReceiver for AlignmentAndReview {
+    type Output = (Vec<bool>, Vec<bool>);
+    type Error = InputVideoError;
+
+    fn push_samples(&mut self, samples: &[i16]) -> Result<(), Self::Error> {
+        self.alignment.push_samples(samples)?;
+        self.review.push_samples(samples)
+    }
+
+    fn finish(self) -> Result<Self::Output, Self::Error> {
+        Ok((self.alignment.finish()?, self.review.finish()?))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Energy {
     previous_sample: f32,
@@ -102,6 +130,36 @@ fn bridge_short_pauses(frames: &mut [bool]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::video_decoder::ChunkedAudioReceiver;
+
+    #[test]
+    fn shared_pcm_preserves_both_detectors_across_partial_frames() {
+        let mut state = 17_u32;
+        let samples: Vec<_> = (0..(80 * 900 + 37))
+            .map(|index| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                if (100..170).contains(&(index / 80)) || (460..517).contains(&(index / 80)) {
+                    (state >> 16) as i16
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let mut alignment = ChunkedAudioReceiver::new(80, WebRtc::new(VadMode::Quality));
+        let mut review = ChunkedAudioReceiver::new(80, Energy::default());
+        let mut combined = ChunkedAudioReceiver::new(80, AlignmentAndReview::new());
+        alignment.push_samples(&samples).unwrap();
+        review.push_samples(&samples).unwrap();
+        for chunk in samples.chunks(137) {
+            combined.push_samples(chunk).unwrap();
+        }
+        let (alignment, review) = (alignment.finish().unwrap(), review.finish().unwrap());
+        for frames in [&alignment, &review] {
+            assert_eq!(frames.len(), 900);
+            assert!(frames.contains(&true) && frames.contains(&false));
+        }
+        assert_eq!(combined.finish().unwrap(), (alignment, review));
+    }
 
     #[test]
     fn bridges_only_short_pauses_bounded_by_speech() {

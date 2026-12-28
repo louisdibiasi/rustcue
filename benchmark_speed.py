@@ -40,9 +40,9 @@ class ProcessEntry(ctypes.Structure):
                 ("exe", wintypes.WCHAR * 260)]
 
 
-def measure(command, env):
+def measure(command, env, *, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
     start = time.perf_counter()
-    proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    proc = subprocess.Popen(command, stdout=stdout, stderr=stderr, env=env)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.OpenProcess.restype = wintypes.HANDLE
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
