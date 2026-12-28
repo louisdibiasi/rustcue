@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+- Add `--recursive` to folder mode. Videos and subtitles are paired within each folder, and links to folders are not followed.
+- Fix subtitle-to-subtitle alignment being refused, or written with a wrong review, when lines such as sound descriptions were left out of matching.
+- Fix the check for gaps over reference speech on cues that are out of time order and on overlapping reference cues.
+- Stop FFmpeg when reading its audio fails.
+- Add an npm wrapper that verifies the downloaded binary against digests shipped in the package, and complete the Scoop and WinGet manifests. Nothing is published yet.
+- Set the crate license identifier to `GPL-3.0-or-later`, as the source headers already state.
+- Split the single-file sync code into modules and remove unused code.
+
 ## 0.4.0
 
 - Try embedded text subtitles for media references, check their timing against audio and fall back to audio when needed. Use `--force-audio` to request audio directly.

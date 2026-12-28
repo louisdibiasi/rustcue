@@ -1,6 +1,6 @@
 [package]
 name = "rustcue"
-version = "0.4.0"
+version = "0.5.0"
 authors = ["kaegi"]
 description = "Automatic language-agnostic subtitle synchronization"
 repository = "https://github.com/louisdibiasi/rustcue"
@@ -17,7 +17,7 @@ include = [
 ]
 
 [dependencies]
-rustcue-core = { version = "0.4.0", path = "../rustcue-core" }
+rustcue-core = { version = "0.5.0", path = "../rustcue-core" }
 webrtc-vad = "0.4.0"
 subparse = "0.7.0"
 anyhow = "1.0.105"
