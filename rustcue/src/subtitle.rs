@@ -129,14 +129,22 @@ impl TextSubtitle {
         Ok((timespans, matches, edits))
     }
 
-    pub(crate) fn write(self, corrected: &[TimeSpan]) -> Result<Vec<u8>> {
+    pub(crate) fn write(self, corrected: &[TimeSpan], allow_negative_timestamps: bool) -> Result<Vec<u8>> {
         let mut replacements = Vec::new();
         for edit in self.edits {
             let timespan = corrected[edit.cue];
             let time = if edit.is_start { timespan.start } else { timespan.end }.msecs();
             if time != edit.time {
                 bounded(i128::from(time))?;
-                let time = bounded(i128::from(time) - i128::from(edit.delay))?;
+                let mut time = bounded(i128::from(time) - i128::from(edit.delay))?;
+                // The delay is subtracted only here, when the timestamp is written (VobSub idx
+                // keeps its `delay:` field), so a cue can sit at a non-negative absolute time and
+                // still be written as negative. Clamp what is written, like cues before zero are
+                // clamped before this is called. Only idx files carry a delay and only they have a
+                // single start time, so clamping per written time keeps their duration.
+                if !allow_negative_timestamps && time < 0 {
+                    time = 0;
+                }
                 let mut replacement = String::new();
                 self.clock.render(&mut replacement, time);
                 replacements.push((edit.range, replacement));

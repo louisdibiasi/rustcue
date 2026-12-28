@@ -339,7 +339,7 @@ impl SubtitleFileHandler {
         self.text.is_some()
     }
 
-    pub fn retime(self, corrected: &[TimeSpan]) -> anyhow::Result<Vec<u8>> {
+    pub fn retime(self, corrected: &[TimeSpan], allow_negative_timestamps: bool) -> anyhow::Result<Vec<u8>> {
         use anyhow::Context;
         anyhow::ensure!(
             corrected.len() == self.subparse_timespans.len(),
@@ -347,7 +347,7 @@ impl SubtitleFileHandler {
         );
         self.text
             .context("cannot retime a binary VobSub .sub file; use its matching .idx file")?
-            .write(corrected)
+            .write(corrected, allow_negative_timestamps)
     }
 }
 

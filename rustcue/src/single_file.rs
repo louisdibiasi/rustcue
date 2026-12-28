@@ -703,7 +703,7 @@ pub fn synchronize(
     let retime_start = Instant::now();
     // incorrect file -> correct file
     let data = inc_file
-        .retime(&corrected_timespans)
+        .retime(&corrected_timespans, args.allow_negative_timestamps)
         .map_err(|source| TopLevelErrorKind::FailedToGenerateSubtitleData.with_source(source))?;
     sync_timings.retime = retime_start.elapsed();
 

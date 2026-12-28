@@ -380,6 +380,27 @@ fn retimes_idx_without_changing_file_positions_or_crossing_language_tracks() {
 }
 
 #[test]
+fn idx_timestamps_that_would_be_written_negative_are_clamped_to_zero() {
+    let scratch = Scratch::new("idx-negative-delay");
+    let reference = scratch.file("reference.idx", "timestamp: 00:00:01:000\ntimestamp: 00:00:02:000\n");
+    // The huge positive delay puts the cues' absolute time at ~99h. Matching against a
+    // reference at ~0 shifts them back by the delay, so the written timestamp (absolute
+    // time minus delay) would go negative even though the absolute time stays ~0.
+    let input = scratch.file(
+        "input.idx",
+        "delay: 99:00:00:000\ntimestamp: 00:00:01:000\ntimestamp: 00:00:02:000\n",
+    );
+    let output = scratch.path("output.idx");
+    assert_success(&rustcue(&[&reference, &input, &output], &["-l", "-g"]));
+    let written = fs::read_to_string(output).unwrap();
+    for line in written.lines() {
+        if line.trim_start().starts_with("timestamp:") {
+            assert!(!line.contains('-'), "timestamp was written as a negative value: {line}");
+        }
+    }
+}
+
+#[test]
 fn preserves_noncanonical_shift_jis_bytes() {
     let scratch = Scratch::new("encoded-bytes");
     let reference = scratch.file("reference.srt", TWO_CUE_REFERENCE);
