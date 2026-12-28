@@ -21,6 +21,7 @@ const {
   resolveTarget,
   verifyDigest,
 } = require('../scripts/install.js');
+const { checksumsFromSums, missingDigests } = require('../scripts/checksums.js');
 
 const SAMPLE_SUMS = [
   '0dcdefe7355ddb8187bb22f956a95cf6cbaff2d662c7d52c41e547ad50a1f09a  rustcue-v0.4.0-aarch64-apple-darwin.tar.gz',
@@ -71,52 +72,74 @@ test('assertSafeUrl blocks HTTP and blocks file URLs unless allowed', () => {
   assert.doesNotThrow(() => assertSafeUrl('file:///tmp/test', true));
 });
 
-test('install verifies local fixture archive and rejects tampered checksum', async () => {
+const TARGETS = [
+  'x86_64-unknown-linux-gnu.tar.gz',
+  'aarch64-apple-darwin.tar.gz',
+  'x86_64-apple-darwin.tar.gz',
+  'x86_64-pc-windows-msvc.zip',
+];
+const LINUX_ARCHIVE = `rustcue-v0.4.0-${TARGETS[0]}`;
+
+// A release folder holding a Linux archive, its real digest and a matching SHA256SUMS.
+function fixtureRelease(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rustcue-test-'));
-  try {
-    const payloadDir = path.join(tmp, 'payload');
-    const releaseDir = path.join(tmp, 'release');
-    const vendorDir = path.join(tmp, 'vendor');
-    fs.mkdirSync(payloadDir, { recursive: true });
-    fs.mkdirSync(releaseDir, { recursive: true });
-
-    fs.writeFileSync(path.join(payloadDir, 'rustcue'), '#!/bin/sh\necho "rustcue 0.4.0"\n', { mode: 0o755 });
-    const file = 'rustcue-v0.4.0-x86_64-unknown-linux-gnu.tar.gz';
-    const archivePath = path.join(releaseDir, file);
-    execFileSync('tar', ['-czf', file, '-C', payloadDir, 'rustcue'], { cwd: releaseDir });
-
-    const realHash = crypto.createHash('sha256').update(fs.readFileSync(archivePath)).digest('hex');
-    fs.writeFileSync(path.join(releaseDir, 'SHA256SUMS'), `${realHash}  ${file}\n`);
-
-    const installed = await install({
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const releaseDir = path.join(tmp, 'release');
+  fs.mkdirSync(releaseDir);
+  fs.writeFileSync(path.join(tmp, 'rustcue'), 'a fake binary\n');
+  execFileSync('tar', ['-czf', `release/${LINUX_ARCHIVE}`, 'rustcue'], { cwd: tmp });
+  const archive = fs.readFileSync(path.join(releaseDir, LINUX_ARCHIVE));
+  const digest = crypto.createHash('sha256').update(archive).digest('hex');
+  fs.writeFileSync(path.join(releaseDir, 'SHA256SUMS'), `${digest}  ${LINUX_ARCHIVE}\n`);
+  return {
+    digest,
+    vendorDir: path.join(tmp, 'vendor'),
+    options: {
       version: '0.4.0',
       platform: 'linux',
       arch: 'x64',
       baseUrl: pathToFileURL(releaseDir).toString(),
-      vendorDir,
+      vendorDir: path.join(tmp, 'vendor'),
       allowFileBase: true,
-    });
-    assert.equal(installed.sha256, realHash);
-    assert.ok(fs.existsSync(installed.binaryPath));
+    },
+  };
+}
 
-    const badVendor = path.join(tmp, 'vendor-bad');
-    fs.writeFileSync(path.join(releaseDir, 'SHA256SUMS'), `${'a'.repeat(64)}  ${file}\n`);
-    await assert.rejects(
-      () =>
-        install({
-          version: '0.4.0',
-          platform: 'linux',
-          arch: 'x64',
-          baseUrl: pathToFileURL(releaseDir).toString(),
-          vendorDir: badVendor,
-          allowFileBase: true,
-        }),
-      /SHA-256 mismatch/
-    );
-    assert.equal(fs.existsSync(path.join(badVendor, 'rustcue')), false);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+test('install accepts an archive that matches the digest in the package', async (t) => {
+  const release = fixtureRelease(t);
+  const installed = await install({ ...release.options, checksums: { [LINUX_ARCHIVE]: release.digest } });
+  assert.equal(installed.sha256, release.digest);
+  assert.ok(fs.existsSync(installed.binaryPath));
+});
+
+test('install trusts the package digest, not the SHA256SUMS next to the archive', async (t) => {
+  const release = fixtureRelease(t);
+  await assert.rejects(
+    install({ ...release.options, checksums: { [LINUX_ARCHIVE]: 'a'.repeat(64) } }),
+    /SHA-256 mismatch/
+  );
+  assert.equal(fs.existsSync(release.vendorDir), false);
+});
+
+test('install refuses to run when the package has no digest for the archive', async (t) => {
+  const release = fixtureRelease(t);
+  for (const checksums of [{}, { [LINUX_ARCHIVE]: 'not a digest' }]) {
+    await assert.rejects(install({ ...release.options, checksums }), /no SHA-256 digest/);
   }
+  assert.equal(fs.existsSync(release.vendorDir), false);
+});
+
+test('checksumsFromSums keeps exactly the four release archives', () => {
+  const sums = TARGETS.map((t, n) => `${String(n).repeat(64)}  rustcue-v0.4.0-${t}`).join('\n');
+  const checksums = checksumsFromSums(sums, '0.4.0');
+  assert.deepEqual(Object.keys(checksums).sort(), TARGETS.map((t) => `rustcue-v0.4.0-${t}`).sort());
+  assert.throws(() => checksumsFromSums(sums, '0.5.0'), /not found/);
+});
+
+test('missingDigests names every archive the package cannot verify', () => {
+  assert.equal(missingDigests({}, '0.5.0').length, 4);
+  const sums = TARGETS.map((t) => `${'b'.repeat(64)}  rustcue-v0.5.0-${t}`).join('\n');
+  assert.deepEqual(missingDigests(checksumsFromSums(sums, '0.5.0'), '0.5.0'), []);
 });
 
 test('downloadToFile rejects when the connection drops mid-download', async (t) => {

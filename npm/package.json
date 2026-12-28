@@ -29,10 +29,12 @@
   "files": [
     "bin/",
     "scripts/",
+    "checksums.json",
     "README.md"
   ],
   "scripts": {
     "postinstall": "node scripts/install.js",
+    "prepublishOnly": "node scripts/checksums.js --check",
     "test": "node --test test/install.test.js"
   },
   "engines": {

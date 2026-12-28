@@ -195,6 +195,15 @@ function extractBinary(archivePath, vendorDir, entry, tempDir) {
   return targetBinPath;
 }
 
+// The digests travel inside the npm package, so whoever serves the archive cannot also vouch for it.
+function readChecksums() {
+  return JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'checksums.json'), 'utf8'));
+}
+
+function hasDigest(checksums, file) {
+  return /^[0-9a-f]{64}$/.test(checksums[file] || '');
+}
+
 async function install({
   version = readVersion(),
   platform = process.platform,
@@ -202,24 +211,22 @@ async function install({
   baseUrl = process.env.RUSTCUE_BINARY_URL_BASE || defaultBaseUrl(version),
   vendorDir = path.join(__dirname, '..', 'vendor'),
   allowFileBase = Boolean(process.env.RUSTCUE_BINARY_URL_BASE),
+  checksums = readChecksums(),
 } = {}) {
   const entry = resolveTarget(platform, arch);
   const file = archiveName(version, entry);
-  const trimmedBase = baseUrl.replace(/\/+$/, '');
-  const archiveUrl = `${trimmedBase}/${file}`;
-  const sumsUrl = `${trimmedBase}/SHA256SUMS`;
+  if (!hasDigest(checksums, file)) {
+    throw new Error(`This package has no SHA-256 digest for ${file}; refusing to install it`);
+  }
+  const archiveUrl = `${baseUrl.replace(/\/+$/, '')}/${file}`;
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rustcue-npm-'));
   const archivePath = path.join(tempDir, file);
-  const sumsPath = path.join(tempDir, 'SHA256SUMS');
 
   try {
-    await downloadToFile(sumsUrl, sumsPath, { allowFile: allowFileBase });
-    const expectedHash = parseSha256Sums(fs.readFileSync(sumsPath, 'utf8'), file);
-
     await downloadToFile(archiveUrl, archivePath, { allowFile: allowFileBase });
     const actualHash = sha256File(archivePath);
-    verifyDigest(actualHash, expectedHash, file);
+    verifyDigest(actualHash, checksums[file], file);
 
     const binaryPath = extractBinary(archivePath, vendorDir, entry, tempDir);
     return { binaryPath, file, sha256: actualHash };
@@ -251,6 +258,7 @@ module.exports = {
   defaultBaseUrl,
   downloadToFile,
   extractBinary,
+  hasDigest,
   install,
   parseSha256Sums,
   resolveTarget,

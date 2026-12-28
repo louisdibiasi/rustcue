@@ -19,7 +19,18 @@ every step below is run by hand by the owner, after that release exists.
 2. Run `winget validate --manifest packaging/rustcue.winget.yaml`.
 3. Check the package identifier and publisher before submitting.
 
-The npm wrapper needs no edit: it reads `SHA256SUMS` from the release that matches its version.
+## Publishing the npm wrapper
+
+The package carries the digests it installs against, and they exist only after the release:
+
+```sh
+cd npm
+node scripts/checksums.js   # writes checksums.json from this version's release
+npm test
+npm publish                 # refuses while a digest is missing
+```
+
+Commit the generated `checksums.json`. Until then a package built from this folder refuses to install.
 
 FFmpeg and FFprobe are needed for audio and video references. To have WinGet install them too, add
 `Gyan.FFmpeg` under `Dependencies.PackageDependencies`.
