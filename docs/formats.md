@@ -8,6 +8,6 @@ Each replacement keeps the original alongside it as `.bak`, then `.bak2` and so 
 
 Single-file jobs exit with code 3 and leave the output alone when an alignment is flagged as low confidence. Try a correctly timed subtitle reference, or use `--no-split -g` when only a constant delay is expected. Use `--max-offset <seconds>` to refuse any correction larger than a fixed amount. Use `--index` to select a different audio stream. If FFmpeg is outside PATH, set `RUSTCUE_FFMPEG_PATH` and `RUSTCUE_FFPROBE_PATH` to the full paths of the executables.
 
-Recoverable decode errors produce a warning when the decoded length is within one second of the reported duration. A shorter decode is refused. Duration metadata can be missing or inaccurate, so this check cannot detect every truncated file; a legitimately shorter audio track may also be refused when only the container duration is available. Check damaged media before relying on the result.
+Rustcue refuses audio when FFmpeg reports that the file ended early. Other decoding errors produce a warning, as does audio shorter than the reported duration; that is normal for a track that ends before its video. Neither check finds every truncated file, so check damaged media before relying on the result.
 
 In prior testing, an 84-minute briefing with a cut was still off by up to 72 seconds, and some bad results printed no warning. Watch lines from the start, middle and end before deleting a backup.

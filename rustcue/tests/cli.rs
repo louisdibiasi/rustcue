@@ -1233,6 +1233,7 @@ fn max_offset_refuses_alignments_that_move_cues_too_far() {
     assert_eq!(run.status.code(), Some(3));
     let value: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
     assert_eq!(value["dry_run"], true);
+    assert!(!String::from_utf8_lossy(&run.stderr).contains("--allow-low-confidence"));
     assert!(!output.exists());
 }
 
@@ -1817,6 +1818,39 @@ fn damaged_mp3_with_small_midstream_glitch_can_be_used() {
     assert_success(&result);
     assert!(output.exists());
     assert!(String::from_utf8_lossy(&result.stderr).contains("decode"));
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn audio_shorter_than_its_video_is_accepted_with_a_warning() {
+    let scratch = Scratch::new("short-audio-track");
+    let speech = [(2, 4), (7, 9), (13, 16), (20, 22)];
+    let wav = scratch.path("voice.wav");
+    fs::write(&wav, wav_with_speech(&speech, 28)).unwrap();
+    let input = scratch.file(
+        "input.srt",
+        &timed_srt(&[(2000, 4000), (7000, 9000), (13000, 16000), (20000, 22000)]),
+    );
+    let ffmpeg = std::env::var_os("RUSTCUE_FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into());
+    // Matroska stores no per-stream duration, so only the longer video length is known.
+    for (name, delay) in [("early-end", "0"), ("late-start", "5")] {
+        let media = scratch.path(&format!("{name}.mkv"));
+        assert_success(
+            &Command::new(&ffmpeg)
+                .args(["-v", "error", "-f", "lavfi", "-t", "60", "-i", "color=s=64x64:r=5"])
+                .args(["-itsoffset", delay, "-i"])
+                .arg(&wav)
+                .args(["-c:v", "mpeg4", "-c:a", "pcm_s16le"])
+                .arg(&media)
+                .output()
+                .unwrap(),
+        );
+        let output = scratch.path(&format!("{name}.srt"));
+        let result = rustcue(&[&media, &input, &output], &["--force-audio", "--no-split", "-g"]);
+        assert_success(&result);
+        assert!(output.exists());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("shorter than the reported duration"));
+    }
 }
 
 #[test]

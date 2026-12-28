@@ -481,23 +481,27 @@ impl VideoDecoderFFmpegBinary {
         let stderr_str = String::from_utf8_lossy(&stderr_data);
         match exit_code {
             Some(0) => {
-                let decoded = total_samples as f64 / 8000.0;
-                if duration.is_some_and(|expected| decoded < expected - 1.0) {
+                let diagnostic = stderr_str.to_ascii_lowercase();
+                // FFmpeg exits 0 on a cut-off file; only these messages say the data ended early.
+                if ["file ended prematurely", "partial file", "invalid pcm packet"]
+                    .iter()
+                    .any(|message| diagnostic.contains(message))
+                {
                     return Err(DecoderErrorKind::ProcessErrorMessage {
-                        msg: format!("decoded audio is shorter than its reported duration ({decoded:.1}s)"),
+                        msg: stderr_str.into_owned(),
                     }
                     .into());
                 }
-                if !stderr_str.trim().is_empty() {
-                    let complete = duration.is_some_and(|expected| decoded >= expected - 1.0);
-                    let diagnostic = stderr_str.to_ascii_lowercase();
-                    if !complete || diagnostic.contains("invalid pcm packet") || diagnostic.contains("partial file") {
-                        return Err(DecoderErrorKind::ProcessErrorMessage {
-                            msg: stderr_str.into_owned(),
-                        }
-                        .into());
-                    }
+                if !diagnostic.trim().is_empty() {
                     eprintln!("warn: audio decode reported errors; check the result");
+                }
+                // Not an error: a track may end before its video, and durations can be estimates.
+                let decoded = total_samples as f64 / 8000.0;
+                if let Some(expected) = duration.filter(|expected| decoded < expected - 1.0) {
+                    eprintln!(
+                        "warn: decoded audio ({decoded:.0}s) is shorter than the reported duration ({expected:.0}s); \
+                         if the file is incomplete, check the result"
+                    );
                 }
                 if leftover.is_some() {
                     return Err(DecoderErrorKind::IncompleteSample.into());
@@ -624,17 +628,15 @@ mod tests {
 
     #[test]
     fn drains_stderr_while_reading_audio() {
-        let error = extract_from_test_binary(&[
+        let samples = extract_from_test_binary(&[
             "--exact",
             "video_decoder::ffmpeg_binary::tests::noisy_fake_ffmpeg",
             "--ignored",
             "--nocapture",
         ])
-        .unwrap_err();
+        .unwrap();
 
-        let diagnostic = error.to_string();
-        assert!(diagnostic.starts_with("stderr: w"));
-        assert_eq!(diagnostic.len(), "stderr: ".len() + STDERR_KEPT_BYTES as usize);
+        assert!(samples >= 500_000, "{samples}");
     }
 
     #[test]

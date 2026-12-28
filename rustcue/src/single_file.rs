@@ -262,7 +262,9 @@ pub fn sync_file(
         );
     }
     if blocked {
-        eprintln!("output not written; use --allow-low-confidence to write it anyway");
+        if !args.dry_run {
+            eprintln!("output not written; use --allow-low-confidence to write it anyway");
+        }
         return Err(LowConfidence(result).into());
     }
     Ok(args.json.then_some(result))
@@ -321,6 +323,27 @@ fn timing_jumps(input: &[AlgTimeSpan], deltas: &[AlgTimeDelta], interval: i64) -
         }
     }
     jumps
+}
+
+/// Where the correction changes noticeably, as positions in the corrected file. Audio cannot
+/// place a cut to the exact cue, so the user is asked to look; this is not a low-confidence result.
+fn jump_warnings(input_starts: &[i64], offsets_ms: &[i64], corrected_starts: &[i64]) -> Vec<String> {
+    const MIN_JUMP_MS: i64 = 500;
+    let mut order: Vec<_> = (0..offsets_ms.len()).collect();
+    order.sort_by_key(|&index| input_starts[index]);
+    order
+        .windows(2)
+        .filter(|pair| (offsets_ms[pair[1]] - offsets_ms[pair[0]]).abs() >= MIN_JUMP_MS)
+        .map(|pair| {
+            let seconds = corrected_starts[pair[1]].max(0) / 1000;
+            format!(
+                "timing changes at {:02}:{:02}:{:02}; check nearby cues",
+                seconds / 3600,
+                seconds / 60 % 60,
+                seconds % 60
+            )
+        })
+        .collect()
 }
 
 fn alignment_review(
@@ -758,19 +781,14 @@ pub fn synchronize(
     if let Some(reason) = review {
         warnings.push(reason.to_string());
     }
-    for (index, pair) in offsets_ms.windows(2).enumerate() {
-        if pair[0] != pair[1] {
-            let ms = corrected_timespans[index + 1].start.msecs().max(0);
-            let seconds = ms / 1000;
-            let warning = format!(
-                "timing changes at {:02}:{:02}:{:02}; check nearby cues",
-                seconds / 3600,
-                seconds / 60 % 60,
-                seconds % 60
-            );
-            eprintln!("warn: {warning}");
-            warnings.push(warning);
-        }
+    let starts = |spans: &[TimeSpan]| spans.iter().map(|span| span.start.msecs()).collect::<Vec<_>>();
+    for warning in jump_warnings(
+        &starts(inc_file.timespans()),
+        &offsets_ms,
+        &starts(&corrected_timespans),
+    ) {
+        eprintln!("warn: {warning}");
+        warnings.push(warning);
     }
     if corrected_timespans.iter().any(|ts| ts.start.is_negative()) {
         warnings.push("some subtitles have negative timestamps".to_string());
@@ -911,6 +929,18 @@ mod tests {
             (jb.count, jb.largest_ms, jb.rewind_ms)
         );
         assert_eq!(ja.rewind_ms, 600);
+    }
+
+    #[test]
+    fn reports_only_noticeable_jumps_in_timeline_order() {
+        // Cues 0 and 2 precede cue 1 in time, although the file lists cue 1 between them.
+        let input_starts = [1000, 60_000, 2000, 70_000];
+        let offsets = [0, 5000, 100, 5000];
+        let corrected_starts = [1000, 65_000, 2100, 75_000];
+        assert_eq!(
+            jump_warnings(&input_starts, &offsets, &corrected_starts),
+            ["timing changes at 00:01:05; check nearby cues"]
+        );
     }
 
     #[test]
