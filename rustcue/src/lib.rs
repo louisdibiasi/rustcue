@@ -13,6 +13,7 @@ use errors::*;
 pub mod errors;
 pub mod folder;
 pub mod line_filter;
+mod speech_detection;
 mod srt_repair;
 mod subtitle;
 mod text_decoding;
@@ -21,6 +22,7 @@ pub mod video_decoder;
 use subparse::timetypes::*;
 use subparse::{SubtitleFormat, get_subtitle_format_err, parse_bytes};
 
+pub use speech_detection::SpeechExperiment;
 pub use subtitle::{MAX_FPS, MIN_FPS};
 
 pub const PKG_VERSION: Option<&'static str> = option_env!("CARGO_PKG_VERSION");
@@ -399,56 +401,67 @@ impl VideoFileHandler {
         mode: webrtc_vad::VadMode,
         timings: Option<&mut video_decoder::DecodeTimings>,
     ) -> Result<VideoFileHandler, InputVideoError> {
-        use webrtc_vad::*;
-
-        struct WebRtcFvad {
-            fvad: Vad,
-            vad_buffer: Vec<bool>,
-        }
-
-        impl video_decoder::AudioReceiver for WebRtcFvad {
-            type Output = Vec<bool>;
-            type Error = InputVideoError;
-
-            fn push_samples(&mut self, samples: &[i16]) -> Result<(), InputVideoError> {
-                // Each frame holds 10 ms of audio at 8 kHz.
-                assert!(samples.len() == 80);
-
-                let is_voice = self
-                    .fvad
-                    .is_voice_segment(samples)
-                    .map_err(|_| InputVideoErrorKind::VadAnalysisFailed)?;
-
-                self.vad_buffer.push(is_voice);
-
-                Ok(())
-            }
-
-            fn finish(self) -> Result<Vec<bool>, InputVideoError> {
-                Ok(self.vad_buffer)
-            }
-        }
-
-        let vad_processor = WebRtcFvad {
-            fvad: Vad::new_with_rate_and_mode(SampleRate::Rate8kHz, mode),
-            vad_buffer: Vec::new(),
-        };
-
-        let chunk_processor = video_decoder::ChunkedAudioReceiver::new(80, vad_processor);
-
-        let vad_buffer = video_decoder::VideoDecoder::decode_with_timings(
+        Self::decode_speech(
             file_path,
             audio_index,
-            chunk_processor,
             video_decode_progress,
             timings,
+            video_decoder::ChunkedAudioReceiver::new(80, speech_detection::WebRtc::new(mode)),
         )
-        .map_err(|source| {
-            InputVideoErrorKind::FailedToDecode {
-                path: PathBuf::from(file_path),
+    }
+
+    pub fn open_video_file_experiment(
+        file_path: &Path,
+        audio_index: Option<usize>,
+        progress: impl video_decoder::ProgressHandler,
+        timings: Option<&mut video_decoder::DecodeTimings>,
+        experiment: &SpeechExperiment,
+    ) -> Result<Self, InputVideoError> {
+        use video_decoder::ChunkedAudioReceiver;
+        use webrtc_vad::VadMode;
+
+        match experiment {
+            SpeechExperiment::Quality => {
+                Self::open_video_file_with_mode_and_timings(file_path, audio_index, progress, VadMode::Quality, timings)
             }
-            .with_source(source)
-        })?;
+            SpeechExperiment::Aggressive => Self::open_video_file_with_mode_and_timings(
+                file_path,
+                audio_index,
+                progress,
+                VadMode::Aggressive,
+                timings,
+            ),
+            SpeechExperiment::Energy => Self::decode_speech(
+                file_path,
+                audio_index,
+                progress,
+                timings,
+                ChunkedAudioReceiver::new(80, speech_detection::Energy::default()),
+            ),
+            #[cfg(feature = "experiment-silero")]
+            SpeechExperiment::Silero(model) => {
+                let detector = speech_detection::Silero::new(model)
+                    .map_err(|error| InputVideoErrorKind::VadAnalysisFailed.with_source(error))?;
+                Self::decode_speech(file_path, audio_index, progress, timings, detector)
+            }
+        }
+    }
+
+    fn decode_speech(
+        file_path: &Path,
+        audio_index: Option<usize>,
+        progress: impl video_decoder::ProgressHandler,
+        timings: Option<&mut video_decoder::DecodeTimings>,
+        detector: impl video_decoder::AudioReceiver<Output = Vec<bool>, Error = InputVideoError>,
+    ) -> Result<Self, InputVideoError> {
+        let vad_buffer =
+            video_decoder::VideoDecoder::decode_with_timings(file_path, audio_index, detector, progress, timings)
+                .map_err(|source| {
+                    InputVideoErrorKind::FailedToDecode {
+                        path: PathBuf::from(file_path),
+                    }
+                    .with_source(source)
+                })?;
 
         let audio_end = Some(TimePoint::from_msecs(vad_buffer.len() as i64 * 10));
         let mut voice_segments: Vec<(i64, i64)> = Vec::new();

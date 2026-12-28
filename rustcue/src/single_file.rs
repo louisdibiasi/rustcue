@@ -13,7 +13,7 @@ use rustcue_core::{
     get_timeline_overlap, standard_scoring,
 };
 
-use rustcue::errors::{TopLevelErrorKind, subparse_error};
+use rustcue::errors::{InputFileErrorKind, TopLevelErrorKind, subparse_error};
 use rustcue::{
     InputFileHandler, NoProgressInfo, ProgressInfo, SubtitleFileHandler, VideoFileHandler, alg_delta_to_delta,
     alg_deltas_to_timing_deltas, folder, get_subtitle_delta_groups, guess_fps_ratio, is_subtitle_path, line_filter,
@@ -43,7 +43,11 @@ pub fn prepare_reference_file(
         args.subtitle_track.is_none() || !is_subtitle_path(path),
         "--subtitle-track requires a media reference"
     );
-    if !is_subtitle_path(path) && !args.force_audio && args.audio_index.is_none() {
+    anyhow::ensure!(
+        args.speech_experiment.is_none() || !is_subtitle_path(path),
+        "--experiment-vad requires a media reference"
+    );
+    if !is_subtitle_path(path) && !args.force_audio && args.audio_index.is_none() && args.speech_experiment.is_none() {
         match crate::embedded::choose(path, args.subtitle_track) {
             Ok(Some((file, index))) => {
                 let description = format!("embedded subtitle stream {index}");
@@ -57,17 +61,25 @@ pub fn prepare_reference_file(
             Ok(None) => (),
         }
     }
-    let mut ref_file = InputFileHandler::open_with_timings(
-        path,
-        args.audio_index,
-        args.encoding_ref,
-        args.sub_fps_ref,
-        ProgressInfo::new(
-            500,
-            Some(format!("extracting audio from reference file '{}'...", path.display())),
+    let progress = ProgressInfo::new(
+        500,
+        Some(format!("extracting audio from reference file '{}'...", path.display())),
+    );
+    let mut ref_file = match &args.speech_experiment {
+        Some(detector) => {
+            VideoFileHandler::open_video_file_experiment(path, args.audio_index, progress, decode_timings, detector)
+                .map(InputFileHandler::Video)
+                .map_err(|source| InputFileErrorKind::VideoFile(path.to_path_buf()).with_source(source))
+        }
+        None => InputFileHandler::open_with_timings(
+            path,
+            args.audio_index,
+            args.encoding_ref,
+            args.sub_fps_ref,
+            progress,
+            decode_timings,
         ),
-        decode_timings,
-    )
+    }
     .map_err(|error| {
         // Checked only now, because starting both tools takes longer than reading a short file.
         let missing_tools = (!is_subtitle_path(path)).then(video_decoder::check_tools);
@@ -587,7 +599,8 @@ pub fn synchronize(
             timing_jumps(spans, &spread, args.interval).rewind_ms > 0
         })
     };
-    if matches!(ref_file, InputFileHandler::Video(_)) && reorders_cues(&alg_deltas) {
+    if args.speech_experiment.is_none() && matches!(ref_file, InputFileHandler::Video(_)) && reorders_cues(&alg_deltas)
+    {
         let retry_start = Instant::now();
         // Long, nearly continuous speech spans can conceal a bad cut boundary. Retry with a
         // stricter detector when the proposed cut sends cues backward.

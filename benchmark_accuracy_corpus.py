@@ -95,7 +95,7 @@ def case_inputs(corpus, item, output):
         yield Case(item, video, input_path, expected, variant, edits[variant])
 
 
-def measure(case, name, binary, env, timeout):
+def measure(case, name, binary, env, timeout, flags=()):
     stem = case.input.parent / f"{case.variant}.{name}"
     output = Path(f"{stem}.srt")
     log = Path(f"{stem}.log")
@@ -108,7 +108,7 @@ def measure(case, name, binary, env, timeout):
         "exit_code": None, "confidence_warned": None, "confidence_messages": [],
     }
     try:
-        run = subprocess.run([binary, case.video, case.input, output], env=env,
+        run = subprocess.run([binary, case.video, case.input, output, *flags], env=env,
                              capture_output=True, timeout=timeout, check=False)
         row["exit_code"] = run.returncode
         diagnostics = (run.stdout + b"\n" + run.stderr).decode("utf-8", "replace")
