@@ -1055,7 +1055,6 @@ impl<I1: DI, I2: DI> Iterator for CombinedMaximumDualIterator<I1, I2> {
                 (None, None) => {
                     len = self.dual_seg1.end_point - self.segment_start;
 
-
                     result = self.generate_maximum_segments(len, self.dual_seg1.end_point);
 
                     self.finished = true;
@@ -1165,7 +1164,6 @@ impl<I1: DI, I2: RI> RatingAdderIterator2<I1, I2> {
         let delta1 = self.dual_seg1.data.rating_info.delta;
         let delta2 = self.dual_seg2.data.delta;
 
-
         DualFullSegment {
             span: PointSpan::new(self.segment_start, segment_end),
             data: DualInfo {
@@ -1190,7 +1188,6 @@ impl<I1: DI, I2: RI> Iterator for RatingAdderIterator2<I1, I2> {
 
         let len;
         let result: DualFullSegment;
-
 
         if self.dual_seg1.end_point < self.dual_seg2.end_point {
             len = self.dual_seg1.end_point - self.segment_start;

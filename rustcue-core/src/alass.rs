@@ -393,7 +393,6 @@ impl Aligner {
         let mut result_deltas = Vec::new();
         result_deltas.push(span_offset);
 
-
         for offset_buffer in offset_buffers.into_iter().rev() {
             span_offset = offset_buffer.get_offset_at(span_offset);
 
