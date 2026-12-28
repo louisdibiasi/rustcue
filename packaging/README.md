@@ -1,7 +1,27 @@
-# Draft package manifests
+# Package manifests
 
-These templates target the planned 0.4.0 release. After release, verify the published archive, replace `REPLACE_WITH_SHA256`, check the package identifier and publisher, and validate each manifest with its package manager. FFmpeg and FFprobe are needed for audio and video references.
+Nothing here is published automatically. The release workflow only builds the GitHub release;
+every step below is run by hand by the owner, after that release exists.
 
-The archive name follows `.github/workflows/release.yml`. No package has been submitted.
+| File | Goes to |
+| --- | --- |
+| `rustcue.scoop.json` | A Scoop bucket |
+| `rustcue.winget.yaml` | A pull request to `microsoft/winget-pkgs` |
+| `../npm/` | npm, with `npm publish` from that folder |
+| the two crates | crates.io: `cargo publish -p rustcue-core`, then `cargo publish -p rustcue` |
 
-Check the [WinGet singleton manifest schema](https://github.com/microsoft/winget-cli/blob/master/schemas/JSON/manifests/latest/manifest.singleton.latest.json) when preparing the final submission.
+`cargo publish --dry-run -p rustcue` fails until `rustcue-core` of the same version is on crates.io.
+
+## After each release
+
+1. Copy the Windows zip digest from the release's `SHA256SUMS` into both manifests, replacing
+   `REPLACE_WITH_SHA256`.
+2. Run `winget validate --manifest packaging/rustcue.winget.yaml`.
+3. Check the package identifier and publisher before submitting.
+
+The npm wrapper needs no edit: it reads `SHA256SUMS` from the release that matches its version.
+
+FFmpeg and FFprobe are needed for audio and video references. To have WinGet install them too, add
+`Gyan.FFmpeg` under `Dependencies.PackageDependencies`.
+
+rustcue is a GPL-3.0-or-later fork of [kaegi/alass](https://github.com/kaegi/alass).

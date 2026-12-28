@@ -6,9 +6,18 @@ description = "Automatic language-agnostic subtitle synchronization library"
 repository = "https://github.com/louisdibiasi/rustcue"
 documentation = "https://docs.rs/rustcue-core"
 readme = "README.md"
-keywords = ["subtitle", "align", "automatic", "api", "tool"]
-license = "GPL-3.0"
+keywords = ["subtitle", "align", "synchronization", "srt", "alass"]
+categories = ["multimedia", "algorithms"]
+license = "GPL-3.0-or-later"
 edition = "2024"
+include = [
+  "/Cargo.toml",
+  "/LICENSE",
+  "/README.md",
+  "/src/**",
+  "/examples/**",
+  "/tests/**",
+]
 
 [dev-dependencies]
 rand = "0.10.5"

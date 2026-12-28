@@ -1,0 +1,55 @@
+name: Packaging check
+
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'rustcue/Cargo.toml'
+      - 'rustcue-core/Cargo.toml'
+      - 'packaging/**'
+      - 'npm/**'
+      - '.github/workflows/**'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  npm-test:
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Test npm wrapper
+        working-directory: npm
+        run: npm test
+
+  cargo-package-check:
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup update stable --no-self-update
+      - name: Validate rustcue-core metadata
+        run: cargo +stable publish --dry-run --locked -p rustcue-core
+      - name: Validate manifests parse cleanly
+        run: |
+          python3 -c '
+          import json, tomllib
+          for p in ("Cargo.toml", "rustcue-core/Cargo.toml", "rustcue/Cargo.toml"):
+              with open(p, "rb") as f:
+                  tomllib.load(f)
+          with open("packaging/rustcue.scoop.json") as f:
+              json.load(f)
+          with open("npm/package.json") as f:
+              json.load(f)
+          '

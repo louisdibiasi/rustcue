@@ -1,12 +1,31 @@
-# Draft: replace the checksum and verify the identifier and publisher before submission.
-PackageIdentifier: REPLACE.PACKAGEID
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.28.0.schema.json
+# Verify PackageIdentifier and Publisher before submitting to microsoft/winget-pkgs.
+# FFmpeg (Gyan.FFmpeg) is only needed for video/audio references; add it under
+# Dependencies.PackageDependencies if you prefer installing it automatically.
+PackageIdentifier: louisdibiasi.rustcue
 PackageVersion: 0.4.0
 PackageLocale: en-US
-Publisher: REPLACE_PUBLISHER
+Publisher: louisdibiasi
+PublisherUrl: https://github.com/louisdibiasi
+PublisherSupportUrl: https://github.com/louisdibiasi/rustcue/issues
 PackageName: rustcue
-License: GPL-3.0-only
-ShortDescription: Subtitle synchronization tool
 PackageUrl: https://github.com/louisdibiasi/rustcue
+License: GPL-3.0-or-later
+LicenseUrl: https://github.com/louisdibiasi/rustcue/blob/v0.4.0/LICENSE
+ShortDescription: Automatic language-agnostic subtitle synchronization tool
+Description: Adjusts subtitle timing to match a video, audio, or another subtitle file. GPL-3.0 fork of kaegi/alass. FFmpeg and FFprobe are required for audio and video references.
+Tags:
+  - subtitle
+  - subtitles
+  - srt
+  - sync
+  - synchronization
+  - ffmpeg
+  - alass
+  - cli
+Commands:
+  - rustcue
+ReleaseNotesUrl: https://github.com/louisdibiasi/rustcue/releases/tag/v0.4.0
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -15,6 +34,6 @@ NestedInstallerFiles:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/louisdibiasi/rustcue/releases/download/v0.4.0/rustcue-v0.4.0-x86_64-pc-windows-msvc.zip
-    InstallerSha256: REPLACE_WITH_SHA256
+    InstallerSha256: CCEFDF29D57B401758C90C4DC25532C18865D894CA84486EF14516E2B49DCD1D
 ManifestType: singleton
-ManifestVersion: 1.6.0
+ManifestVersion: 1.28.0

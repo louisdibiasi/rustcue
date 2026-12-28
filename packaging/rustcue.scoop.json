@@ -1,13 +1,27 @@
 {
-  "version": "0.4.0",
-  "description": "Subtitle synchronization tool",
-  "homepage": "https://github.com/louisdibiasi/rustcue",
-  "license": "GPL-3.0-only",
-  "architecture": {
-    "64bit": {
-      "url": "https://github.com/louisdibiasi/rustcue/releases/download/v0.4.0/rustcue-v0.4.0-x86_64-pc-windows-msvc.zip",
-      "hash": "REPLACE_WITH_SHA256"
+    "version": "0.4.0",
+    "description": "Automatic language-agnostic subtitle synchronization tool",
+    "homepage": "https://github.com/louisdibiasi/rustcue",
+    "license": "GPL-3.0-or-later",
+    "suggest": {
+        "ffmpeg": "main/ffmpeg"
+    },
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/louisdibiasi/rustcue/releases/download/v0.4.0/rustcue-v0.4.0-x86_64-pc-windows-msvc.zip",
+            "hash": "ccefdf29d57b401758c90c4dc25532c18865d894ca84486ef14516e2b49dcd1d"
+        }
+    },
+    "bin": "rustcue.exe",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/louisdibiasi/rustcue/releases/download/v$version/rustcue-v$version-x86_64-pc-windows-msvc.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS"
+        }
     }
-  },
-  "bin": "rustcue.exe"
 }

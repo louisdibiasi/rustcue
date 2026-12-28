@@ -1,0 +1,50 @@
+{
+  "name": "rustcue",
+  "version": "0.4.0",
+  "description": "Automatic language-agnostic subtitle synchronization CLI (downloads the verified rustcue release binary)",
+  "license": "GPL-3.0-or-later",
+  "author": "kaegi (original alass), louisdibiasi (rustcue)",
+  "homepage": "https://github.com/louisdibiasi/rustcue",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/louisdibiasi/rustcue.git"
+  },
+  "bugs": {
+    "url": "https://github.com/louisdibiasi/rustcue/issues"
+  },
+  "keywords": [
+    "subtitle",
+    "subtitles",
+    "srt",
+    "sync",
+    "synchronization",
+    "align",
+    "ffmpeg",
+    "alass",
+    "rustcue"
+  ],
+  "bin": {
+    "rustcue": "bin/rustcue.js"
+  },
+  "files": [
+    "bin/",
+    "scripts/",
+    "README.md"
+  ],
+  "scripts": {
+    "postinstall": "node scripts/install.js",
+    "test": "node --test test/install.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ]
+}
