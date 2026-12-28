@@ -184,7 +184,7 @@ def main():
     if args.jobs < 1 or not 0 < args.timeout < float("inf"):
         parser.error("--jobs and --timeout must be positive and finite")
     output = args.output.resolve()
-    if output.is_relative_to(Path(__file__).resolve().parent):
+    if output.is_relative_to(Path(__file__).resolve().parent.parent):
         parser.error("--output must be outside the checkout")
     corpus = args.corpus.resolve()
     index_bytes = (corpus / "index.json").read_bytes()

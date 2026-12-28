@@ -167,7 +167,7 @@ def main():
                   versions=versions, alass_source="874f02d (caller must supply a build of this revision)", runs=args.runs,
                   memory="sampled peak sum of working sets of process and descendants; shared pages can be counted more than once",
                   inputs="synthetic voiced tones and subtitle timings, constant 2800 ms delay", results=rows)
-    docs = Path(__file__).resolve().parent / "docs"
+    docs = Path(__file__).resolve().parent.parent / "docs"
     result_path = docs / "speed-results.json"
     if result_path.exists():
         previous = json.loads(result_path.read_text(encoding="utf-8"))

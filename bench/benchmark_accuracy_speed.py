@@ -133,7 +133,7 @@ def main():
     env = dict(os.environ, RUSTCUE_FFMPEG_PATH=str(args.ffmpeg.resolve()),
                RUSTCUE_FFPROBE_PATH=str(args.ffprobe.resolve()))
     corpus, output = args.corpus.resolve(), args.output.resolve()
-    if output.is_relative_to(Path(__file__).resolve().parent):
+    if output.is_relative_to(Path(__file__).resolve().parent.parent):
         parser.error("--output must be outside the checkout")
     output.mkdir()
     logs = output / "logs"

@@ -31,7 +31,7 @@ RATE = 16_000
 SAMPLES_PER_MS = RATE // 1000
 FPS = 25
 LIMIT = 5_000_000_000
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent
 DEFAULT_CACHE = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()))
 if "LOCALAPPDATA" in os.environ:
     DEFAULT_CACHE /= "Temp"

@@ -136,6 +136,7 @@ pub struct Arguments {
 
     pub audio_index: Option<usize>,
     pub force_audio: bool,
+    pub allow_low_confidence: bool,
     pub subtitle_track: Option<usize>,
     pub json: bool,
     pub dry_run: bool,
@@ -173,6 +174,8 @@ pub fn command() -> Command {
             .help("List embedded subtitle tracks and their absolute stream indices"))
         .arg(Arg::new("force-audio").long("force-audio").action(ArgAction::SetTrue).conflicts_with("subtitle-track")
             .help("Use audio instead of embedded subtitles"))
+        .arg(Arg::new("allow-low-confidence").long("allow-low-confidence").action(ArgAction::SetTrue).conflicts_with("folder")
+            .help("Write a low-confidence single-file result anyway, including when --max-offset is exceeded"))
         .arg(Arg::new("subtitle-track").long("subtitle-track").value_name("STREAM").conflicts_with_all(["force-audio", "index"])
             .help("Use a specific embedded text subtitle by absolute FFprobe stream index"))
         .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).conflicts_with("folder")
@@ -264,7 +267,7 @@ pub fn command() -> Command {
             .long("index")
             .value_name("STREAM")
         )
-        .after_help("Media references use a suitable embedded text subtitle by default, falling back to audio. --index selects audio; --force-audio restores audio-only selection. Formats: SRT, ASS/SSA, VobSub IDX and MicroDVD SUB. Video and audio references require FFmpeg and FFprobe.")
+        .after_help("Media references use a suitable embedded text subtitle by default, falling back to audio. --index selects audio; --force-audio restores audio-only selection. Low-confidence audio results exit 3 without writing; use --allow-low-confidence to write anyway. Folder mode skips low-confidence results. Formats: SRT, ASS/SSA, VobSub IDX and MicroDVD SUB. Video and audio references require FFmpeg and FFprobe.")
 }
 
 /// Shown instead of an error about missing arguments.
@@ -383,6 +386,7 @@ pub fn parse_args() -> anyhow::Result<(Job, Arguments)> {
         },
         audio_index: unpack_optional_clap_number_usize(&matches, "index")?,
         force_audio: matches.get_flag("force-audio"),
+        allow_low_confidence: matches.get_flag("allow-low-confidence"),
         subtitle_track: unpack_optional_clap_number_usize(&matches, "subtitle-track")?,
         json: matches.get_flag("json"),
         dry_run: matches.get_flag("dry-run"),

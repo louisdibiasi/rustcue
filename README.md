@@ -24,6 +24,8 @@ rustcue english.srt german.srt german.fixed.srt
 
 The arguments are the reference, the subtitle to fix, and the output file. An existing output file can be replaced. For a video reference, rustcue checks embedded text tracks against audio and uses audio if none passes. Add `--force-audio` to use audio directly.
 
+Low-confidence audio results exit with code 3 without writing a file. Use `--allow-low-confidence` to write the result anyway; this also overrides `--max-offset`. The warning remains, and `--dry-run` still writes nothing. In folder mode low-confidence results are skipped.
+
 ```sh
 rustcue --list-tracks movie.mkv
 rustcue movie.mkv movie.srt movie.fixed.srt --subtitle-track 2

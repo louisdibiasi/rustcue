@@ -235,8 +235,9 @@ pub fn sync_file(
     synchronized.warnings.extend(input_encoding);
     synchronized.warnings.extend(reference_encoding);
     let write_start = Instant::now();
-    let blocked = synchronized.max_offset_exceeded
-        || (args.json || ref_file.review_audio.is_some()) && synchronized.review.is_some();
+    let blocked = !args.allow_low_confidence
+        && (synchronized.max_offset_exceeded
+            || (args.json || ref_file.review_audio.is_some()) && synchronized.review.is_some());
     let written = !args.dry_run && !blocked;
     let result = json_result(&synchronized, args, output_file_path, written, &ref_file.description);
     if written {

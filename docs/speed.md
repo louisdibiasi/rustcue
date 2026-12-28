@@ -16,11 +16,11 @@ For a separate folder dry run on the same machine, three-run medians against b73
 To repeat on Windows, build rustcue and alass 874f02d separately and provide an existing Python environment containing ffsubsync. Install nothing without your own approval. Give paths to the executable files:
 
 ```powershell
-py benchmark_speed.py --rustcue C:\path\to\rustcue.exe --alass C:\path\to\alass-cli.exe --ffsubsync-python C:\path\to\venv\Scripts\python.exe --ffmpeg C:\path\to\ffmpeg.exe --ffprobe C:\path\to\ffprobe.exe
+py bench/benchmark_speed.py --rustcue C:\path\to\rustcue.exe --alass C:\path\to\alass-cli.exe --ffsubsync-python C:\path\to\venv\Scripts\python.exe --ffmpeg C:\path\to\ffmpeg.exe --ffprobe C:\path\to\ffprobe.exe
 ```
 
 Use `--runs` and `--minutes` to change the sample count and durations. The script generates temporary inputs, then overwrites the current measurements in `docs/speed-results.json` and regenerates the charts. The earlier single-file results and folder medians are retained as historical measurements, not rerun. New measurements may use a different environment and should not be compared without noting the difference. The caller is responsible for checking the alass revision and the versions recorded in the output.
 
-For real-media accuracy cases and different timing errors, see `python benchmark.py --help`.
+For real-media accuracy cases and different timing errors, see `python bench/benchmark.py --help`.
 
 To regenerate the SVG charts from the committed results without running benchmarks, use `python docs/generate_speed_charts.py`.

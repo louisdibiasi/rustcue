@@ -185,7 +185,7 @@ def main():
     for name in ("corpus", "stage2", "baseline", "output"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     args = parser.parse_args()
-    if args.output.resolve().is_relative_to(Path(__file__).resolve().parent):
+    if args.output.resolve().is_relative_to(Path(__file__).resolve().parent.parent):
         parser.error("--output must be outside the checkout")
     index_bytes = (args.corpus / "index.json").read_bytes()
     baseline_bytes = args.baseline.read_bytes()

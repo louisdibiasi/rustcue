@@ -1,0 +1,17 @@
+item,language,variant,build,exit_code,confidence_warned,written,median_ms,max_ms,bad
+de-gesine,de,offset,v030,0,True,,47.0,47,False
+de-gesine,de,offset,candidate,0,False,True,47.0,47,False
+de-gesine,de,cut,v030,0,True,,71.0,102,False
+de-gesine,de,cut,candidate,0,False,True,71.0,102,False
+de-gesine,de,ad-break,v030,0,True,,95.0,95,False
+de-gesine,de,ad-break,candidate,0,False,True,95.0,95,False
+de-gesine,de,framerate,v030,0,True,,48.0,48,False
+de-gesine,de,framerate,candidate,0,False,True,48.0,48,False
+en-decker,en,offset,v030,0,True,,50.0,50,False
+en-decker,en,offset,candidate,0,False,True,50.0,50,False
+en-decker,en,cut,v030,0,True,,140.0,15510,True
+en-decker,en,cut,candidate,0,False,True,104.0,7140,True
+en-decker,en,ad-break,v030,0,True,,142.0,15510,True
+en-decker,en,ad-break,candidate,0,False,True,105.0,142,False
+en-decker,en,framerate,v030,0,True,,51.0,51,False
+en-decker,en,framerate,candidate,0,False,True,51.0,51,False

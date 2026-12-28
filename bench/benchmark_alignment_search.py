@@ -65,7 +65,7 @@ def main():
     if not args.standalone and (args.model is None or args.ort_runtime is None):
         parser.error("the detector matrix requires --model and --ort-runtime")
     corpus, output = args.corpus.resolve(), args.output.resolve()
-    if output.is_relative_to(Path(__file__).resolve().parent):
+    if output.is_relative_to(Path(__file__).resolve().parent.parent):
         parser.error("--output must be outside the checkout")
     index_bytes = (corpus / "index.json").read_bytes()
     index = json.loads(index_bytes)

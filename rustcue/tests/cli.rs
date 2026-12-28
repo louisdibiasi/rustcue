@@ -918,6 +918,17 @@ fn missing_late_speech_warns_and_folder_sync_skips_the_file() {
     );
     assert_eq!(fs::read_to_string(input).unwrap(), original);
     assert!(!scratch.path("voice.srt.bak").exists());
+
+    let run = rustcue(
+        &[&voice, &scratch.path("voice.srt"), &fixed],
+        &["--json", "-g", "--allow-low-confidence"],
+    );
+    assert_success(&run);
+    let result: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(result["status"], "low_confidence");
+    assert_eq!(result["written"], true);
+    assert!(!result["warnings"].as_array().unwrap().is_empty());
+    assert!(fixed.exists());
 }
 
 #[test]
@@ -1226,6 +1237,47 @@ fn rejects_a_max_offset_that_is_not_a_finite_number_of_seconds() {
         "--max-offset=soon",
         "argument 'max-offset' with value 'soon' could not be parsed",
     );
+}
+
+#[test]
+fn allow_low_confidence_writes_a_flagged_result_and_preserves_json_warning() {
+    let scratch = Scratch::new("allow-low-confidence");
+    let reference = scratch.file("reference.srt", TWO_CUE_REFERENCE);
+    let input = scratch.file("input.srt", &timed_srt(&[(6000, 7000), (8000, 9000)]));
+    let output = scratch.path("out.srt");
+    let run = rustcue(
+        &[&reference, &input, &output],
+        &[
+            "--max-offset",
+            "1",
+            "--no-split",
+            "-g",
+            "--json",
+            "--allow-low-confidence",
+        ],
+    );
+    assert_success(&run);
+    let value: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(value["status"], "low_confidence");
+    assert_eq!(value["written"], true);
+    assert!(output.exists());
+    let preview = scratch.path("preview.srt");
+    let run = rustcue(
+        &[&reference, &input, &preview],
+        &[
+            "--max-offset",
+            "1",
+            "--no-split",
+            "-g",
+            "--json",
+            "--allow-low-confidence",
+            "--dry-run",
+        ],
+    );
+    assert_success(&run);
+    let value: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(value["written"], false);
+    assert!(!preview.exists());
 }
 
 #[test]
