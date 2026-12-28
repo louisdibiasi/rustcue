@@ -111,6 +111,31 @@ fn reasonable(sub: &SubtitleFileHandler, duration: f64) -> bool {
     (last - first) as f64 >= duration * 1000. * 0.5 && first >= -1000 && last as f64 <= duration * 1000. + 5000.
 }
 
+// Merge expanded cue intervals once; containment is equivalent to checking every
+// cue, including overlapping and out-of-order cues.
+fn cue_intervals(sub: &SubtitleFileHandler) -> Vec<(i64, i64)> {
+    let mut intervals: Vec<_> = sub.timespans().iter().zip(sub.lines_to_match())
+        .filter(|(_, usable)| **usable)
+        .map(|(span, _)| (span.start.msecs() - 250, span.end.msecs() + 250))
+        .filter(|(start, end)| start <= end)
+        .collect();
+    intervals.sort_unstable();
+    let mut merged: Vec<(i64, i64)> = Vec::new();
+    for (start, end) in intervals {
+        if let Some(last) = merged.last_mut().filter(|last| start <= last.1) {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    merged
+}
+
+fn contains_time(intervals: &[(i64, i64)], time: i64) -> bool {
+    let index = intervals.partition_point(|(start, _)| *start <= time);
+    index > 0 && time <= intervals[index - 1].1
+}
+
 // Check short windows distributed through the media, so a badly shifted track can be
 // rejected without decoding the entire audio. Ambiguous samples fall back to audio.
 fn agrees_with_audio(path: &Path, sub: &SubtitleFileHandler, metadata: &Probe, duration: f64) -> anyhow::Result<bool> {
@@ -123,6 +148,7 @@ fn agrees_with_audio(path: &Path, sub: &SubtitleFileHandler, metadata: &Probe, d
         .context("no audio stream for validation")?;
     let mut voiced = 0usize;
     let mut scores = [0usize; 17];
+    let intervals = cue_intervals(sub);
     for fraction in [0.15, 0.5, 0.85] {
         let start = (duration * fraction - 10.).max(0.);
         let out = Command::new(tool("ffmpeg"))
@@ -157,9 +183,7 @@ fn agrees_with_audio(path: &Path, sub: &SubtitleFileHandler, metadata: &Probe, d
                 let t = (start * 1000.) as i64 + i as i64 * 10;
                 for (index, score) in scores.iter_mut().enumerate() {
                     let offset = (index as i64 - 8) * 500;
-                    if sub.timespans().iter().zip(sub.lines_to_match()).any(|(s, yes)| {
-                        *yes && t >= s.start.msecs() + offset - 250 && t <= s.end.msecs() + offset + 250
-                    }) {
+                    if contains_time(&intervals, t - offset) {
                         *score += 1;
                     }
                 }
@@ -210,4 +234,24 @@ pub fn choose(path: &Path, selected: Option<usize>) -> anyhow::Result<Option<(In
         bail!("selected track could not be used");
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interval_lookup_matches_cue_scan_for_overlaps_and_shifts() {
+        let input = b"1\n00:00:05,000 --> 00:00:07,000\nOne\n\n2\n00:00:01,000 --> 00:00:03,000\nTwo\n\n3\n00:00:02,500 --> 00:00:05,100\nThree\n\n4\n00:00:10,000 --> 00:00:11,000\nFour\n\n";
+        let sub = SubtitleFileHandler::parse_sub_file(Path::new("test.srt"), input, Some(encoding_rs::UTF_8), 30.).unwrap();
+        let intervals = cue_intervals(&sub);
+        for time in -5000..16000 {
+            for offset in (-4000..=4000).step_by(500) {
+                let expected = sub.timespans().iter().zip(sub.lines_to_match()).any(|(s, yes)| {
+                    *yes && time >= s.start.msecs() + offset - 250 && time <= s.end.msecs() + offset + 250
+                });
+                assert_eq!(contains_time(&intervals, time - offset), expected, "time={time}, offset={offset}");
+            }
+        }
+    }
 }

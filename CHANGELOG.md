@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Document a controlled accuracy baseline and its limitations; no alignment changes are claimed.
+- Reduce the cost of checking embedded subtitles against sampled audio while retaining the existing acceptance rules.
 
 ## 0.4.0 (unreleased)
 
