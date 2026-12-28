@@ -15,20 +15,22 @@ use rustcue_core::{
 
 use rustcue::errors::{InputFileErrorKind, TopLevelErrorKind, subparse_error};
 use rustcue::{
-    InputFileHandler, NoProgressInfo, ProgressInfo, SubtitleFileHandler, VideoFileHandler, alg_delta_to_delta,
-    alg_deltas_to_timing_deltas, folder, get_subtitle_delta_groups, guess_fps_ratio, is_subtitle_path, line_filter,
-    lowercase_extension, timing_to_alg_timepoint, timings_to_alg_timespans, video_decoder, write_data_to_file,
+    InputFileHandler, NoProgressInfo, ProgressInfo, SpeechExperiment, SubtitleFileHandler, VideoFileHandler,
+    alg_delta_to_delta, alg_deltas_to_timing_deltas, folder, get_subtitle_delta_groups, guess_fps_ratio,
+    is_subtitle_path, line_filter, lowercase_extension, timing_to_alg_timepoint, timings_to_alg_timespans,
+    video_decoder, write_data_to_file,
 };
 
-use crate::alignment_experiment::{AlignmentExperiment, dense_scoring, robust_splits, window_vote};
+use crate::alignment_experiment::{AlignmentExperiment, dense_scoring, review_audio, robust_splits, window_vote};
 use crate::arguments::Arguments;
 use crate::output::{LowConfidence, json_result};
 
 pub const MIN_SPEECH_MS: i64 = 500;
 
 pub struct PreparedReference {
-    pub file: InputFileHandler,
-    pub description: String,
+    file: InputFileHandler,
+    description: String,
+    review_audio: Option<VideoFileHandler>,
 }
 
 pub fn prepare_reference_file(
@@ -52,17 +54,26 @@ pub fn prepare_reference_file(
         args.alignment_experiment.is_none() || !is_subtitle_path(path),
         "--experiment-align requires a media reference"
     );
+    anyhow::ensure!(
+        !args.trust_experiment || !is_subtitle_path(path),
+        "--experiment-trust requires a media reference"
+    );
     if !is_subtitle_path(path)
         && !args.force_audio
         && args.audio_index.is_none()
         && args.speech_experiment.is_none()
         && args.alignment_experiment.is_none()
+        && !args.trust_experiment
     {
         match crate::embedded::choose(path, args.subtitle_track) {
             Ok(Some((file, index))) => {
                 let description = format!("embedded subtitle stream {index}");
                 logln!("reference: {description} ({})", path.display());
-                return Ok(PreparedReference { file, description });
+                return Ok(PreparedReference {
+                    file,
+                    description,
+                    review_audio: None,
+                });
             }
             Err(error) if args.subtitle_track.is_some() => return Err(error),
             Err(error) => {
@@ -124,9 +135,24 @@ pub fn prepare_reference_file(
         "audio".to_string()
     };
     logln!("reference: {description} ({})", path.display());
+    // Prepare the check once per media file so folder jobs share it across subtitle tracks.
+    let review_audio = if args.trust_experiment && !matches!(args.speech_experiment, Some(SpeechExperiment::Energy)) {
+        let audio = VideoFileHandler::open_video_file_experiment(
+            path,
+            args.audio_index,
+            NoProgressInfo {},
+            None,
+            &SpeechExperiment::Energy,
+        )
+        .map_err(|source| InputFileErrorKind::VideoFile(path.to_path_buf()).with_source(source))?;
+        Some(audio)
+    } else {
+        None
+    };
     Ok(PreparedReference {
         file: ref_file,
         description,
+        review_audio,
     })
 }
 
@@ -150,8 +176,8 @@ pub fn sync_file(
     let total_start = Instant::now();
     if incorrect_file_path.eq(OsStr::new("_")) {
         anyhow::ensure!(
-            !args.json && !args.dry_run && args.alignment_experiment.is_none(),
-            "debug extraction does not support --json, --dry-run or --experiment-align"
+            !args.json && !args.dry_run && args.alignment_experiment.is_none() && !args.trust_experiment,
+            "debug extraction does not support --json, --dry-run, --experiment-align or --experiment-trust"
         );
         // DEBUG MODE FOR REFERENCE FILE WAS ACTIVATED
         let ref_file = prepare_reference_file(reference_file_path, args, None)?.file;
@@ -218,14 +244,13 @@ pub fn sync_file(
             .map(|encoding| format!("guessed reference encoding: {encoding}")),
         InputFileHandler::Video(_) => None,
     };
-    let mut synchronized = synchronize(reference_file_path, &ref_file.file, incorrect_file_path, inc_file, args)?;
+    let mut synchronized = synchronize(reference_file_path, &ref_file, incorrect_file_path, inc_file, args)?;
     synchronized.warnings.extend(input_encoding);
     synchronized.warnings.extend(reference_encoding);
     let write_start = Instant::now();
-    // A --max-offset violation is never applied, even without --json, and takes the
-    // low-confidence exit path like the JSON case below.
-    let blocked = synchronized.max_offset_exceeded;
-    let written = !args.dry_run && !blocked && !(args.json && synchronized.review.is_some());
+    let blocked =
+        synchronized.max_offset_exceeded || (args.json || args.trust_experiment) && synchronized.review.is_some();
+    let written = !args.dry_run && !blocked;
     let result = json_result(&synchronized, args, output_file_path, written, &ref_file.description);
     if written {
         write_data_to_file(output_file_path, synchronized.data)?;
@@ -250,7 +275,7 @@ pub fn sync_file(
             fmt(total_start.elapsed()),
         );
     }
-    if (synchronized.review.is_some() && args.json) || blocked {
+    if blocked {
         return Err(LowConfidence(result).into());
     }
     Ok(args.json.then_some(result))
@@ -463,11 +488,12 @@ fn has_supported_splits(input: &[AlgTimeSpan], deltas: &[AlgTimeDelta]) -> bool 
 
 pub fn synchronize(
     reference_file_path: &Path,
-    ref_file: &InputFileHandler,
+    reference: &PreparedReference,
     incorrect_file_path: &Path,
     inc_file: SubtitleFileHandler,
     args: &Arguments,
 ) -> anyhow::Result<Synchronized> {
+    let ref_file = &reference.file;
     let output_file_format = inc_file.file_format();
     anyhow::ensure!(
         inc_file.timespans().iter().any(|span| span.start < span.end),
@@ -681,13 +707,43 @@ pub fn synchronize(
             })
         })
     });
-    let review = alignment_review(&ref_aligner_timespans, final_input, &alg_deltas, args.interval)
-        .or_else(|| reorders_cues(&alg_deltas).then_some("timing jumps put cues out of order"))
-        .or_else(|| max_offset_exceeded.then_some("the alignment would move a cue by more than --max-offset seconds"))
-        .or_else(|| {
-            leaves_gap_over_reference_speech(&ref_aligner_timespans, &all_spans, &alg_deltas, args.interval)
-                .then_some("the corrected timings leave a gap over reference speech")
-        });
+    let mut corrected_timespans: Vec<_> = inc_file
+        .timespans()
+        .iter()
+        .zip(&deltas)
+        .map(|(&span, &delta)| {
+            TimeSpan::new(
+                TimePoint::from_msecs((span.start.msecs() as f64 * fps_scaling_factor) as i64),
+                TimePoint::from_msecs((span.end.msecs() as f64 * fps_scaling_factor) as i64),
+            ) + delta
+        })
+        .collect();
+    let max_offset_review =
+        max_offset_exceeded.then_some("the alignment would move a cue by more than --max-offset seconds");
+    let review = if args.trust_experiment {
+        max_offset_review
+            .or_else(|| {
+                (timing_jumps(&all_spans, &alg_deltas, args.interval).rewind_ms > 0)
+                    .then_some("timing jumps put cues out of order")
+            })
+            .or_else(|| {
+                verify_audio_timing(
+                    reference,
+                    inc_file.timespans(),
+                    &corrected_timespans,
+                    &inc_mask,
+                    &offsets_ms,
+                )
+            })
+    } else {
+        alignment_review(&ref_aligner_timespans, final_input, &alg_deltas, args.interval)
+            .or_else(|| reorders_cues(&alg_deltas).then_some("timing jumps put cues out of order"))
+            .or(max_offset_review)
+            .or_else(|| {
+                leaves_gap_over_reference_speech(&ref_aligner_timespans, &all_spans, &alg_deltas, args.interval)
+                    .then_some("the corrected timings leave a gap over reference speech")
+            })
+    };
     if let Some(reason) = review {
         eprintln!(
             "warn: low confidence alignment for '{}': {reason}. Check the result. Try a correctly timed subtitle reference, or use --no-split -g if only a constant delay is expected.",
@@ -728,20 +784,6 @@ pub fn synchronize(
     }
 
     logln!();
-
-    fn scaled_timespan(ts: TimeSpan, fps_scaling_factor: f64) -> TimeSpan {
-        TimeSpan::new(
-            TimePoint::from_msecs((ts.start.msecs() as f64 * fps_scaling_factor) as i64),
-            TimePoint::from_msecs((ts.end.msecs() as f64 * fps_scaling_factor) as i64),
-        )
-    }
-
-    let mut corrected_timespans: Vec<subparse::timetypes::TimeSpan> = inc_file
-        .timespans()
-        .iter()
-        .zip(deltas.iter())
-        .map(|(&timespan, &delta)| scaled_timespan(timespan, fps_scaling_factor) + delta)
-        .collect();
 
     let mut warnings = Vec::new();
     if let Some(reason) = review {
@@ -803,6 +845,46 @@ pub fn synchronize(
         warnings,
         timings: sync_timings,
     })
+}
+
+fn verify_audio_timing(
+    reference: &PreparedReference,
+    input: &[TimeSpan],
+    proposed: &[TimeSpan],
+    matched: &[bool],
+    offsets_ms: &[i64],
+) -> Option<&'static str> {
+    let (speech, audio_end) = match &reference.review_audio {
+        Some(audio) => (audio.timespans(), audio.audio_end()),
+        None => match &reference.file {
+            InputFileHandler::Video(audio) => (audio.timespans(), audio.audio_end()),
+            InputFileHandler::Subtitle(_) => return Some("no audio was available to verify the proposed timing"),
+        },
+    };
+    if proposed.iter().any(|span| span.start.msecs() < -1000) {
+        return Some("the fit moves cues more than one second before the start of the reference");
+    }
+    if let Some(end) = audio_end
+        && proposed.iter().any(|span| (span.start - end).msecs() > 1000)
+    {
+        return Some("the last cues start beyond the audio");
+    }
+    let mut ordered: Vec<_> = proposed
+        .iter()
+        .enumerate()
+        .filter(|&(index, span)| matched[index] && span.start < span.end)
+        .collect();
+    ordered.sort_by_key(|&(index, _)| (input[index].start, input[index].end));
+    let cues: Vec<_> = ordered
+        .into_iter()
+        .map(|(index, span)| {
+            (
+                AlgTimeSpan::new(span.start.msecs().into(), span.end.msecs().into()),
+                AlgTimeDelta::from_i64(offsets_ms[index]),
+            )
+        })
+        .collect();
+    review_audio(&timings_to_alg_timespans(speech, 1), &cues)
 }
 
 #[cfg(test)]

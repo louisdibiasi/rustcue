@@ -95,10 +95,12 @@ def case_inputs(corpus, item, output):
         yield Case(item, video, input_path, expected, variant, edits[variant])
 
 
-def measure(case, name, binary, env, timeout, flags=()):
+def measure(case, name, binary, env, timeout, flags=(), *, verify_audio=False):
     stem = case.input.parent / f"{case.variant}.{name}"
     output = Path(f"{stem}.srt")
     log = Path(f"{stem}.log")
+    if verify_audio:
+        flags = (*flags, "--experiment-trust", "--json")
     row = {
         "item": case.item["id"], "language": case.item["language"],
         "split": case.item["split"], "seconds": case.item["seconds"],
@@ -117,9 +119,31 @@ def measure(case, name, binary, env, timeout, flags=()):
                                       if line.strip().startswith(WARNING)]
         if name != "alass":
             row["confidence_warned"] = bool(row["confidence_messages"])
-        if run.returncode:
+        if verify_audio and run.returncode in (0, 3):
+            result = json.loads(run.stdout)
+            Path(f"{stem}.json").write_bytes(run.stdout)
+            rejected = run.returncode == 3
+            if (result["status"] != ("low_confidence" if rejected else "done")
+                    or result["written"] is not (not rejected)
+                    or output.exists() == rejected
+                    or row["confidence_warned"] != rejected):
+                raise ValueError("Audio review decision, diagnostic and file write disagree.")
+            row["written"] = result["written"]
+            # A refused proposal still counts in the error statistics. Reproduce the SRT
+            # timestamps from the CLI's reported rate and per-cue offsets.
+            proposed = {}
+            inputs = read_cues(case.input)
+            rate = result["fps_scale"]
+            for (cue_id, (start, end)), offset in zip(inputs.items(), result["offsets_ms"], strict=True):
+                start, end = int(start * rate) + offset, int(end * rate) + offset
+                proposed[cue_id] = (max(start, 0), end - min(start, 0))
+            if not rejected and read_cues(output) != proposed:
+                raise ValueError("Written timings disagree with the reported proposal.")
+            actual = proposed
+        elif run.returncode:
             raise ValueError(f"Tool exited with code {run.returncode}. See the case log.")
-        actual = read_cues(output)
+        else:
+            actual = read_cues(output)
         if actual.keys() != case.expected.keys():
             missing = sorted(case.expected.keys() - actual.keys())
             extra = sorted(actual.keys() - case.expected.keys())
@@ -132,7 +156,7 @@ def measure(case, name, binary, env, timeout, flags=()):
     except subprocess.TimeoutExpired as error:
         log.write_bytes((error.stdout or b"") + b"\n" + (error.stderr or b""))
         row.update(status="error", reason=f"Tool exceeded the {timeout:g} s timeout.")
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, KeyError) as error:
         row.update(status="error", reason=str(error))
     return row
 

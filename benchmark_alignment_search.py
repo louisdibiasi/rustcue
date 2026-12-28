@@ -40,6 +40,16 @@ def summarize(rows, configs):
     return summary
 
 
+def warning_counts(rows):
+    measured = [row for row in rows if row["status"] == "measured"]
+    return {
+        "measured": len(measured),
+        "bad": sum(row["bad"] for row in measured),
+        "missed_bad": sum(row["bad"] and not row["confidence_warned"] for row in measured),
+        "false_warnings": sum(not row["bad"] and row["confidence_warned"] for row in measured),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("corpus", "output", "binary", "ffmpeg", "ffprobe"):
@@ -47,6 +57,7 @@ def main():
     parser.add_argument("--model", type=Path)
     parser.add_argument("--ort-runtime", type=Path)
     parser.add_argument("--standalone", action="store_true", help="Run just the ordinary detector and each method without a VAD switch")
+    parser.add_argument("--trust", action="store_true", help="Measure confidence before and after verifying the proposed timing against audio")
     parser.add_argument("--timeout", type=float, default=420)
     args = parser.parse_args()
     if not 0 < args.timeout < float("inf"):
@@ -105,18 +116,29 @@ def main():
 
     output.mkdir(parents=True, exist_ok=False)
     rows = []
-    names = tuple(configs)
+    names = [(name, False) for name in configs]
+    if args.trust:
+        names += [(name, True) for name in configs]
     for item_index, item in enumerate(tuning):
         print(item["id"], flush=True)
         for case_index, case in enumerate(case_inputs(corpus, item, output)):
             rotation = (item_index * 4 + case_index) % len(names)
-            for name in names[rotation:] + names[:rotation]:
+            for name, verify_audio in names[rotation:] + names[:rotation]:
                 start = perf_counter()
-                row = measure(case, name, binary, env, args.timeout, configs[name][2])
+                row = measure(case, f"{name}.trust" if verify_audio else name, binary, env,
+                              args.timeout, configs[name][2], verify_audio=verify_audio)
                 row["wall_s"] = perf_counter() - start
                 rows.append(row)
 
     result.update(rows=rows, summary=summarize(rows, configs))
+    if args.trust:
+        result["trust_summary"] = {
+            name: {
+                label: warning_counts([row for row in rows if row["build"] == build])
+                for label, build in (("before", name), ("after", f"{name}.trust"))
+            }
+            for name in configs
+        }
     path = output / "results.json"
     path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     errors = sum(row["status"] == "error" for row in rows)

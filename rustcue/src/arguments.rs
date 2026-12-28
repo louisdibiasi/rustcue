@@ -140,6 +140,7 @@ pub struct Arguments {
     pub force_audio: bool,
     pub speech_experiment: Option<SpeechExperiment>,
     pub alignment_experiment: Option<AlignmentExperiment>,
+    pub trust_experiment: bool,
     pub subtitle_track: Option<usize>,
     pub json: bool,
     pub dry_run: bool,
@@ -186,6 +187,8 @@ pub fn command() -> Command {
         .arg(Arg::new("experiment-align").long("experiment-align").hide(true)
             .value_parser(value_parser!(AlignmentExperiment))
             .conflicts_with_all(["folder", "list-tracks", "subtitle-track", "no-split"]))
+        .arg(Arg::new("experiment-trust").long("experiment-trust").hide(true)
+            .action(ArgAction::SetTrue).conflicts_with_all(["list-tracks", "subtitle-track"]))
         .arg(Arg::new("subtitle-track").long("subtitle-track").value_name("STREAM").conflicts_with_all(["force-audio", "index"])
             .help("Use a specific embedded text subtitle by absolute FFprobe stream index"))
         .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).conflicts_with("folder")
@@ -415,6 +418,7 @@ pub fn parse_args() -> anyhow::Result<(Job, Arguments)> {
         force_audio: matches.get_flag("force-audio"),
         speech_experiment,
         alignment_experiment: matches.get_one::<AlignmentExperiment>("experiment-align").copied(),
+        trust_experiment: matches.get_flag("experiment-trust"),
         subtitle_track: unpack_optional_clap_number_usize(&matches, "subtitle-track")?,
         json: matches.get_flag("json"),
         dry_run: matches.get_flag("dry-run"),
