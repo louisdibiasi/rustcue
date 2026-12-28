@@ -42,7 +42,7 @@ These are medians of three runs on generated inputs on one Windows machine. They
 
 ## Limits
 
-Check the result before deleting a backup. Audio can align badly, and some bad results give no warning. See [formats and folder behavior](docs/formats.md) and the [integration guide](docs/integrations.md).
+Check the result before deleting a backup. Audio can align badly, and some bad results give no warning. On very long audio (over an hour), the corrected file can still be off by more than a minute; rustcue flags this as low confidence. See [formats and folder behavior](docs/formats.md) and the [integration guide](docs/integrations.md).
 
 ## Contributing
 
