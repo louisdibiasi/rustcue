@@ -13,6 +13,13 @@ Some folder tests need FFmpeg and FFprobe. To include ignored tests when they ar
 cargo test --locked -p rustcue --test cli -- --include-ignored
 ```
 
+The npm wrapper in `npm/` has its own tests, which need Node.js 18 or newer:
+
+```sh
+cd npm
+npm test
+```
+
 For a bad sync, include the command, its output and a small sample of the reference and subtitle that you are allowed to share. Describe the expected and actual timing. Remove private information before posting.
 
-For pull requests, explain the problem and the change, keep the scope focused, and report the checks you ran. Add or update tests when behavior changes. Contributions are licensed under [GPL-3.0](LICENSE).
+For pull requests, explain the problem and the change, keep the scope focused, and report the checks you ran. Add or update tests when behavior changes. Contributions are licensed under [GPL-3.0-or-later](LICENSE).

@@ -3,7 +3,7 @@
 rustcue adjusts subtitle timing to match a video, audio, or another subtitle file.
 
 [![Release](https://img.shields.io/github/v/release/louisdibiasi/rustcue)](https://github.com/louisdibiasi/rustcue/releases)
-[![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
 ## Install
 
@@ -38,16 +38,23 @@ Preview a folder, then run it to apply the changes.
 ```sh
 rustcue --folder "Season 1" --dry-run
 rustcue --folder "Season 1"
+rustcue --folder "Shows" --recursive --dry-run
 ```
 
-Folder mode keeps backups, skips uncertain matches and scans only the named folder. Run `rustcue --help` for options.
+Folder mode keeps backups and skips uncertain matches. It scans only the named folder unless you add `--recursive`, which also works through its subfolders, pairing files within each one. Run `rustcue --help` for options.
+
+## Speed
+
+![Median time to align 30-minute generated inputs. Subtitle reference: rustcue 0.088 s, alass 0.157 s, ffsubsync 0.680 s. Audio reference: rustcue 0.352 s, alass 0.607 s, ffsubsync 1.874 s.](docs/speed.svg)
+
+Measured on one Windows 11 PC with generated subtitles and tones, not real films. On 2-minute inputs rustcue and alass took about the same time, and alass was slightly faster with an audio reference. See the [speed details](docs/speed.md).
 
 ## Limits
 
-Check the result before deleting a backup. Rustcue can refuse an uncertain audio match, and a bad match can still pass its checks. The [accuracy tests](docs/accuracy.md) use video files built from book narration. Real films and TV are untested in that benchmark.
+*Check the result before deleting a backup. rustcue can refuse an uncertain match, and a bad match can still pass its checks without a warning. The [accuracy tests](docs/accuracy.md) use video files built from book narration; real films and TV are untested.*
 
-See [formats and folder behavior](docs/formats.md), [integrations](docs/integrations.md) and [earlier speed benchmarks](docs/speed.md).
+See [formats and folder behavior](docs/formats.md) and [integrations](docs/integrations.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). rustcue is a GPL-3.0 fork of [kaegi/alass](https://github.com/kaegi/alass); see [LICENSE](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md). rustcue is a GPL-3.0-or-later fork of [kaegi/alass](https://github.com/kaegi/alass); see [LICENSE](LICENSE).
