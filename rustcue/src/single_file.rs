@@ -25,15 +25,38 @@ use crate::output::{LowConfidence, json_result};
 
 pub const MIN_SPEECH_MS: i64 = 500;
 
+pub struct PreparedReference {
+    pub file: InputFileHandler,
+    pub description: String,
+}
+
 pub fn prepare_reference_file(
     path: &Path,
     args: &Arguments,
     decode_timings: Option<&mut video_decoder::DecodeTimings>,
-) -> anyhow::Result<InputFileHandler> {
+) -> anyhow::Result<PreparedReference> {
     anyhow::ensure!(
         args.audio_index.is_none() || !is_subtitle_path(path),
         "--index selects an audio stream and requires a video or audio reference"
     );
+    anyhow::ensure!(
+        args.subtitle_track.is_none() || !is_subtitle_path(path),
+        "--subtitle-track requires a media reference"
+    );
+    if !is_subtitle_path(path) && !args.force_audio && args.audio_index.is_none() {
+        match crate::embedded::choose(path, args.subtitle_track) {
+            Ok(Some((file, index))) => {
+                let description = format!("embedded subtitle stream {index}");
+                logln!("reference: {description} ({})", path.display());
+                return Ok(PreparedReference { file, description });
+            }
+            Err(error) if args.subtitle_track.is_some() => return Err(error),
+            Err(error) => {
+                logln!("warning: embedded subtitle selection failed: {error:#}; using audio");
+            }
+            Ok(None) => (),
+        }
+    }
     let mut ref_file = InputFileHandler::open_with_timings(
         path,
         args.audio_index,
@@ -71,7 +94,18 @@ pub fn prepare_reference_file(
         ),
     }
 
-    Ok(ref_file)
+    let description = if is_subtitle_path(path) {
+        "subtitle file".to_string()
+    } else if let Some(index) = args.audio_index {
+        format!("audio stream {index}")
+    } else {
+        "audio".to_string()
+    };
+    logln!("reference: {description} ({})", path.display());
+    Ok(PreparedReference {
+        file: ref_file,
+        description,
+    })
 }
 
 /// A wrong guess often goes unnoticed, because most encodings accept any text.
@@ -98,7 +132,7 @@ pub fn sync_file(
             "debug extraction does not support --json or --dry-run"
         );
         // DEBUG MODE FOR REFERENCE FILE WAS ACTIVATED
-        let ref_file = prepare_reference_file(reference_file_path, args, None)?;
+        let ref_file = prepare_reference_file(reference_file_path, args, None)?.file;
 
         logln!("input file path was given as '_'");
         logln!("the output file is a .srt file only containing timing information from the reference file");
@@ -156,13 +190,13 @@ pub fn sync_file(
     let ref_start = Instant::now();
     let ref_file = prepare_reference_file(reference_file_path, args, decode_timings.as_mut())?;
     let ref_total_dur = ref_start.elapsed();
-    let reference_encoding = match &ref_file {
+    let reference_encoding = match &ref_file.file {
         InputFileHandler::Subtitle(subtitles) => subtitles
             .guessed_encoding()
             .map(|encoding| format!("guessed reference encoding: {encoding}")),
         InputFileHandler::Video(_) => None,
     };
-    let mut synchronized = synchronize(reference_file_path, &ref_file, incorrect_file_path, inc_file, args)?;
+    let mut synchronized = synchronize(reference_file_path, &ref_file.file, incorrect_file_path, inc_file, args)?;
     synchronized.warnings.extend(input_encoding);
     synchronized.warnings.extend(reference_encoding);
     let write_start = Instant::now();
@@ -170,7 +204,7 @@ pub fn sync_file(
     // low-confidence exit path like the JSON case below.
     let blocked = synchronized.max_offset_exceeded;
     let written = !args.dry_run && !blocked && !(args.json && synchronized.review.is_some());
-    let result = json_result(&synchronized, args, output_file_path, written);
+    let result = json_result(&synchronized, args, output_file_path, written, &ref_file.description);
     if written {
         write_data_to_file(output_file_path, synchronized.data)?;
     }

@@ -16,11 +16,13 @@ pub fn json_result(
     args: &Arguments,
     output_file_path: &Path,
     written: bool,
+    reference: &str,
 ) -> serde_json::Value {
     serde_json::json!({
         "schema_version": 1,
         "status": if synchronized.review.is_some() { "low_confidence" } else { "done" },
         "dry_run": args.dry_run,
+        "reference": reference,
         "output_path": output_file_path.to_string_lossy(),
         "backup_path": null,
         "written": written,

@@ -112,6 +112,7 @@ pub enum Job {
         output: PathBuf,
     },
     Folder(PathBuf),
+    ListTracks(PathBuf),
 }
 
 pub struct Arguments {
@@ -134,6 +135,8 @@ pub struct Arguments {
     pub speed_optimization: Option<f64>,
 
     pub audio_index: Option<usize>,
+    pub force_audio: bool,
+    pub subtitle_track: Option<usize>,
     pub json: bool,
     pub dry_run: bool,
     pub timings: bool,
@@ -149,15 +152,15 @@ pub fn command() -> Command {
         .arg(Arg::new("reference-file")
             .value_parser(value_parser!(PathBuf))
             .help("Video, audio, or correctly timed subtitle file")
-            .required_unless_present("folder"))
+            .required_unless_present_any(["folder", "list-tracks"]))
         .arg(Arg::new("incorrect-sub-file")
             .value_parser(value_parser!(PathBuf))
             .help("Subtitle file to fix")
-            .required_unless_present("folder"))
+            .required_unless_present_any(["folder", "list-tracks"]))
         .arg(Arg::new("output-file-path")
             .value_parser(value_parser!(PathBuf))
             .help("Path for the corrected subtitle file")
-            .required_unless_present("folder"))
+            .required_unless_present_any(["folder", "list-tracks"]))
         .arg(Arg::new("folder")
             .short('f')
             .long("folder")
@@ -165,6 +168,13 @@ pub fn command() -> Command {
             .value_parser(value_parser!(PathBuf))
             .conflicts_with_all(["reference-file", "incorrect-sub-file", "output-file-path"])
             .help(format!("Fixes all subtitles in a folder (not in its subfolders). A subtitle is compared with the video of the same name; a language may follow the name, as in movie.en.srt. The previous version of every changed file is kept as movie.en.srt.bak. A file is left alone if every cue start and end would move by at most {} ms", rustcue::folder::ALIGNMENT_NOISE_MS)))
+        .arg(Arg::new("list-tracks").long("list-tracks").value_name("VIDEO")
+            .value_parser(value_parser!(PathBuf)).conflicts_with_all(["folder", "reference-file", "incorrect-sub-file", "output-file-path"])
+            .help("List embedded subtitle tracks and their absolute stream indices"))
+        .arg(Arg::new("force-audio").long("force-audio").action(ArgAction::SetTrue).conflicts_with("subtitle-track")
+            .help("Use audio instead of embedded subtitles"))
+        .arg(Arg::new("subtitle-track").long("subtitle-track").value_name("STREAM").conflicts_with_all(["force-audio", "index"])
+            .help("Use a specific embedded text subtitle by absolute FFprobe stream index"))
         .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).conflicts_with("folder")
             .help("Emit a versioned JSON result for a single file"))
         .arg(Arg::new("dry-run").long("dry-run").action(ArgAction::SetTrue)
@@ -254,7 +264,7 @@ pub fn command() -> Command {
             .long("index")
             .value_name("STREAM")
         )
-        .after_help("Formats: SRT, ASS/SSA, VobSub IDX and MicroDVD SUB. The output uses the source format and encoding. Video and audio references require FFmpeg and FFprobe.")
+        .after_help("Media references use a suitable embedded text subtitle by default, falling back to audio. --index selects audio; --force-audio restores audio-only selection. Formats: SRT, ASS/SSA, VobSub IDX and MicroDVD SUB. Video and audio references require FFmpeg and FFprobe.")
 }
 
 /// Shown instead of an error about missing arguments.
@@ -290,12 +300,15 @@ pub fn parse_args() -> anyhow::Result<(Job, Arguments)> {
         Err(error) => return Err(error.into()),
     };
 
-    let job = match matches.get_one::<PathBuf>("folder") {
-        Some(folder) => Job::Folder(folder.clone()),
-        None => Job::SingleFile {
-            reference: matches.get_one::<PathBuf>("reference-file").unwrap().clone(),
-            incorrect: matches.get_one::<PathBuf>("incorrect-sub-file").unwrap().clone(),
-            output: matches.get_one::<PathBuf>("output-file-path").unwrap().clone(),
+    let job = match matches.get_one::<PathBuf>("list-tracks") {
+        Some(path) => Job::ListTracks(path.clone()),
+        None => match matches.get_one::<PathBuf>("folder") {
+            Some(folder) => Job::Folder(folder.clone()),
+            None => Job::SingleFile {
+                reference: matches.get_one::<PathBuf>("reference-file").unwrap().clone(),
+                incorrect: matches.get_one::<PathBuf>("incorrect-sub-file").unwrap().clone(),
+                output: matches.get_one::<PathBuf>("output-file-path").unwrap().clone(),
+            },
         },
     };
 
@@ -370,6 +383,8 @@ pub fn parse_args() -> anyhow::Result<(Job, Arguments)> {
             Some(speed_optimization)
         },
         audio_index: unpack_optional_clap_number_usize(&matches, "index")?,
+        force_audio: matches.get_flag("force-audio"),
+        subtitle_track: unpack_optional_clap_number_usize(&matches, "subtitle-track")?,
         json: matches.get_flag("json"),
         dry_run: matches.get_flag("dry-run"),
         timings: matches.get_flag("timings"),

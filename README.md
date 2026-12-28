@@ -23,7 +23,15 @@ rustcue movie.mkv movie.srt movie.fixed.srt
 rustcue english.srt german.srt german.fixed.srt
 ```
 
-The arguments are the reference, the subtitle to fix, and the output file. An existing output file can be replaced.
+The arguments are the reference, the subtitle to fix, and the output file. An existing output file can be replaced. Video references use a suitable embedded text subtitle when one passes a basic audio check; otherwise they use audio. This changes the default for the three-argument command. Check the result: a bad embedded track can still pass.
+
+```sh
+rustcue --list-tracks movie.mkv
+rustcue movie.mkv movie.srt movie.fixed.srt --subtitle-track 2
+rustcue movie.mkv movie.srt movie.fixed.srt --force-audio
+```
+
+Track numbers are absolute FFprobe stream indices. `--index` also selects audio. See [embedded references](docs/embedded.md) for the selection rules and limits.
 
 For matching videos and subtitles in one folder:
 

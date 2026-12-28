@@ -23,6 +23,7 @@ macro_rules! logln {
 
 mod arguments;
 mod console;
+mod embedded;
 mod output;
 mod single_file;
 
@@ -47,6 +48,7 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
             output,
         } => single_file::sync_file(&reference, &incorrect, &output, &args),
         Job::Folder(folder) => sync_folder(&folder, &args).map(|()| None),
+        Job::ListTracks(path) => embedded::list(&path, args.json),
     }
 }
 
@@ -67,7 +69,7 @@ fn sync_folder(folder: &Path, args: &crate::arguments::Arguments) -> anyhow::Res
             let inc_file =
                 SubtitleFileHandler::parse_sub_file(subtitle, original, args.encoding_inc, args.sub_fps_inc)?;
             warn_about_guessed_encoding(subtitle, &inc_file, "encoding-inc");
-            let synchronized = synchronize(video, reference, subtitle, inc_file, args)?;
+            let synchronized = synchronize(video, &reference.file, subtitle, inc_file, args)?;
             Ok(if let Some(reason) = synchronized.review {
                 Correction::NeedsReview(reason)
             } else if synchronized.was_in_sync {

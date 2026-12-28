@@ -1336,3 +1336,196 @@ fn alass_callers_options_and_shift_report_work() {
         );
     }
 }
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn embedded_tracks_are_selected_and_can_be_overridden() {
+    let scratch = Scratch::new("embedded-track");
+    let speech: Vec<_> = (0..14).map(|n| (2 + n * 4, 4 + n * 4)).collect();
+    let cues: Vec<_> = speech
+        .iter()
+        .map(|&(a, b)| (a as i64 * 1000, b as i64 * 1000))
+        .collect();
+    let delayed: Vec<_> = cues.iter().map(|&(a, b)| (a + 1000, b + 1000)).collect();
+    let wav = scratch.path("voice.wav");
+    fs::write(&wav, wav_with_speech(&speech, 60)).unwrap();
+    let good = scratch.file("good.srt", &timed_srt(&cues));
+    let forced = scratch.file("forced.srt", &timed_srt(&cues[..3]));
+    let input = scratch.file("movie.en.srt", &timed_srt(&delayed));
+    let video = scratch.path("movie.mkv");
+    let ffmpeg = std::env::var_os("RUSTCUE_FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into());
+    let generated = Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-i"])
+        .arg(&wav)
+        .arg("-i")
+        .arg(&forced)
+        .arg("-i")
+        .arg(&good)
+        .args([
+            "-map",
+            "0:a",
+            "-map",
+            "1:s",
+            "-map",
+            "2:s",
+            "-c:a",
+            "pcm_s16le",
+            "-c:s",
+            "srt",
+            "-disposition:s:0",
+            "forced",
+            "-disposition:s:1",
+            "default",
+        ])
+        .arg(&video)
+        .output()
+        .unwrap();
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    let output_path = scratch.path("out.srt");
+    let listed = rustcue(&[], &["--list-tracks", video.to_str().unwrap(), "--json"]);
+    assert_success(&listed);
+    let listing: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(listing["tracks"].as_array().unwrap().len(), 2);
+    assert_eq!(listing["tracks"][0]["forced"], true);
+    let result = rustcue(&[&video, &input, &output_path], &["--json", "--no-split", "-g"]);
+    assert_success(&result);
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["reference"], "embedded subtitle stream 2");
+    assert!(worst_cue_error(&output_path, &cues) <= 10);
+    let explicit = rustcue(
+        &[&video, &input, &output_path],
+        &["--json", "--subtitle-track", "1", "--no-split", "-g"],
+    );
+    let json: serde_json::Value = serde_json::from_slice(&explicit.stdout).unwrap();
+    assert_eq!(json["reference"], "embedded subtitle stream 1");
+    let audio = rustcue(
+        &[&video, &input, &output_path],
+        &["--json", "--force-audio", "--no-split", "-g"],
+    );
+    let json: serde_json::Value = serde_json::from_slice(&audio.stdout).unwrap();
+    assert_eq!(json["reference"], "audio");
+    let folder = sync_folder(&scratch.0, None, &["--dry-run", "--no-split", "-g"]);
+    assert!(String::from_utf8_lossy(&folder.stderr).contains("embedded subtitle stream 2"));
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn unusable_embedded_tracks_fall_back_to_audio() {
+    let scratch = Scratch::new("embedded-reject");
+    let speech: Vec<_> = (0..14).map(|n| (2 + n * 4, 4 + n * 4)).collect();
+    let cues: Vec<_> = speech
+        .iter()
+        .map(|&(a, b)| (a as i64 * 1000, b as i64 * 1000))
+        .collect();
+    let delayed: Vec<_> = cues.iter().map(|&(a, b)| (a + 2000, b + 2000)).collect();
+    let wav = scratch.path("voice.wav");
+    fs::write(&wav, wav_with_speech(&speech, 60)).unwrap();
+    let input = scratch.file("input.srt", &timed_srt(&cues));
+    let ffmpeg = std::env::var_os("RUSTCUE_FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into());
+    for (name, track, disposition, title) in [
+        ("forced", timed_srt(&cues), "forced", ""),
+        ("sparse", timed_srt(&cues[..3]), "0", ""),
+        ("signs", timed_srt(&cues), "0", "Signs and songs"),
+        ("wrong", timed_srt(&delayed), "0", ""),
+    ] {
+        let track = scratch.file(&format!("{name}.srt"), &track);
+        let video = scratch.path(&format!("{name}.mkv"));
+        let generated = Command::new(&ffmpeg)
+            .args(["-v", "error", "-y", "-i"])
+            .arg(&wav)
+            .arg("-i")
+            .arg(&track)
+            .args([
+                "-map",
+                "0:a",
+                "-map",
+                "1:s",
+                "-c:a",
+                "pcm_s16le",
+                "-c:s",
+                "srt",
+                "-disposition:s:0",
+                disposition,
+                "-metadata:s:s:0",
+                &format!("title={title}"),
+            ])
+            .arg(&video)
+            .output()
+            .unwrap();
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let output = rustcue(
+            &[&video, &input, &scratch.path("out.srt")],
+            &["--json", "--no-split", "-g"],
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            json["reference"],
+            "audio",
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn supported_embedded_text_codecs_in_video_containers() {
+    let scratch = Scratch::new("embedded-formats");
+    let speech: Vec<_> = (0..14).map(|n| (2 + n * 4, 4 + n * 4)).collect();
+    let cues: Vec<_> = speech
+        .iter()
+        .map(|&(a, b)| (a as i64 * 1000, b as i64 * 1000))
+        .collect();
+    let wav = scratch.path("voice.wav");
+    fs::write(&wav, wav_with_speech(&speech, 60)).unwrap();
+    let sub = scratch.file("input.srt", &timed_srt(&cues));
+    let ffmpeg = std::env::var_os("RUSTCUE_FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into());
+    for (container, codec) in [("mkv", "srt"), ("mkv", "ass"), ("mkv", "webvtt"), ("mp4", "mov_text")] {
+        let video = scratch.path(&format!("{codec}.{container}"));
+        let generated = Command::new(&ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=32x32:r=1:d=60",
+                "-i",
+            ])
+            .arg(&wav)
+            .arg("-i")
+            .arg(&sub)
+            .args([
+                "-map", "0:v", "-map", "1:a", "-map", "2:s", "-c:v", "mpeg4", "-c:a", "aac", "-c:s", codec,
+            ])
+            .arg(&video)
+            .output()
+            .unwrap();
+        assert!(
+            generated.status.success(),
+            "{codec}: {}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let result = rustcue(
+            &[&video, &sub, &scratch.path("out.srt")],
+            &["--json", "--no-split", "-g"],
+        );
+        assert_success(&result);
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(
+            json["reference"],
+            "embedded subtitle stream 2",
+            "{codec}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}

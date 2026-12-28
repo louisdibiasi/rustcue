@@ -4,6 +4,12 @@
 
 - Document a controlled accuracy baseline and its limitations; no alignment changes are claimed.
 
+## 0.4.0 (unreleased)
+
+- Use a suitable embedded text subtitle as the default media reference, with an audio check and audio fallback. This changes the existing three-argument video behavior.
+- Add `--list-tracks`, `--subtitle-track`, and `--force-audio`; report the selected reference in normal and JSON output. Folder jobs use the same selection rules.
+- Document the selection limits and a controlled speed and accuracy comparison.
+
 ## 0.3.0
 
 - Fix VobSub `.idx` output able to write negative timestamps: the negative-timing check ran on the corrected absolute times, but the written value also subtracts the file's `delay:` field, so a cue could stay non-negative in absolute time and still be written negative. The written value is now clamped to zero like the corrected times are, unless `--allow-negative-timestamps` is set.
