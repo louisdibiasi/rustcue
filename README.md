@@ -7,7 +7,20 @@ rustcue adjusts subtitle timing to match a video, audio, or another subtitle fil
 
 ## Install
 
-Download a build from [Releases](https://github.com/louisdibiasi/rustcue/releases). To build from source, use Rust and a C compiler.
+On Windows, with [Scoop](https://scoop.sh):
+
+```powershell
+scoop bucket add louisdibiasi https://github.com/louisdibiasi/scoop-bucket
+scoop install louisdibiasi/rustcue
+```
+
+With Rust and a C compiler, from crates.io:
+
+```sh
+cargo install rustcue --locked
+```
+
+Or download a build from [Releases](https://github.com/louisdibiasi/rustcue/releases). To build from a checkout:
 
 ```sh
 cargo build --release --locked -p rustcue
