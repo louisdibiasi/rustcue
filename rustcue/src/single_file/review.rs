@@ -3,7 +3,7 @@
 use subparse::timetypes::TimeSpan;
 
 use rustcue_core::{
-    TimeDelta as AlgTimeDelta, TimeSpan as AlgTimeSpan, get_timeline_overlap,
+    TimeDelta as AlgTimeDelta, TimeSpan as AlgTimeSpan, get_timeline_overlap, prepare_spans,
 };
 
 use rustcue::{VideoFileHandler, timings_to_alg_timespans};
@@ -111,22 +111,22 @@ pub(super) fn leaves_gap_over_reference_speech(
     interval: i64,
 ) -> bool {
     const GAP_FLOOR_MS: i64 = 3000;
-    spans.windows(2).zip(deltas.windows(2)).any(|(pair, delta_pair)| {
-        let before = pair[0];
-        let after = pair[1];
+    let reference = prepare_spans(reference);
+    let mut ordered: Vec<_> = spans.iter().copied().zip(deltas.iter().copied()).collect();
+    ordered.sort_by_key(|&(span, _)| (span.start(), span.end()));
+    ordered.windows(2).any(|pair| {
+        let (before, first_delta) = pair[0];
+        let (after, second_delta) = pair[1];
         // The gap as it appears in the corrected file.
-        let gap_start = (before + delta_pair[0]).end();
-        let gap_end = (after + delta_pair[1]).start();
+        let gap_start = (before + first_delta).end();
+        let gap_end = (after + second_delta).start();
         if (gap_end - gap_start).as_i64() * interval < GAP_FLOOR_MS {
             return false;
         }
+        let gap = AlgTimeSpan::new(gap_start, gap_end);
         let covered_ms: i64 = reference
             .iter()
-            .map(|span| {
-                let start = span.start().max(gap_start);
-                let end = span.end().min(gap_end);
-                (end - start).as_i64().max(0) * interval
-            })
+            .map(|span| span.get_overlapping_length(gap).as_i64() * interval)
             .sum();
         covered_ms > GAP_FLOOR_MS
     })
@@ -252,5 +252,52 @@ mod tests {
         // A gap below the floor is not evidence of anything.
         let small_gap = [span(0, 1000), span(3500, 4500)];
         assert!(!leaves_gap_over_reference_speech(&reference, &small_gap, &constant, 1));
+    }
+
+    #[test]
+    fn gap_review_sorts_cues_into_timeline_order() {
+        let span = |a: i64, b: i64| AlgTimeSpan::new(AlgTimePoint::from(a), AlgTimePoint::from(b));
+        let delta = AlgTimeDelta::from_i64;
+        let reference = [span(0, 12_000)];
+
+        // Dense cues listed out of order have no real gap over speech.
+        let dense_unsorted = [
+            span(0, 1000),
+            span(10_000, 11_000),
+            span(2000, 3000),
+            span(4000, 5000),
+            span(6000, 7000),
+            span(8000, 9000),
+        ];
+        assert!(!leaves_gap_over_reference_speech(
+            &reference,
+            &dense_unsorted,
+            &[delta(0); 6],
+            1
+        ));
+
+        // A 4s chronological gap is still caught when the cues are reversed in file order.
+        let reversed_gap = [span(5000, 6000), span(0, 1000)];
+        assert!(leaves_gap_over_reference_speech(
+            &reference,
+            &reversed_gap,
+            &[delta(0); 2],
+            1
+        ));
+    }
+
+    #[test]
+    fn gap_review_does_not_double_count_overlapping_reference_spans() {
+        let span = |a: i64, b: i64| AlgTimeSpan::new(AlgTimePoint::from(a), AlgTimePoint::from(b));
+        let delta = AlgTimeDelta::from_i64;
+        // Two overlapping 2s spans cover only 2.5s in total (below the 3s floor).
+        let overlapping_reference = [span(1000, 3000), span(1500, 3500)];
+        let input = [span(0, 1000), span(5000, 6000)];
+        assert!(!leaves_gap_over_reference_speech(
+            &overlapping_reference,
+            &input,
+            &[delta(0); 2],
+            1
+        ));
     }
 }
