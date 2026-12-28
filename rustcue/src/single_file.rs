@@ -289,6 +289,39 @@ fn alignment_review(
     None
 }
 
+/// A corrected-file gap of at least three seconds that sits over reference speech is a
+/// hole the alignment did not explain: the timeline has a cut or the file is wrong. A
+/// gap the reference is also silent over is normal (scene breaks, pauses between lines).
+/// Judge it on all lines of the file, so ignored lines (lyrics, sound descriptions) do
+/// not fake a hole between matched cues.
+fn leaves_gap_over_reference_speech(
+    reference: &[AlgTimeSpan],
+    spans: &[AlgTimeSpan],
+    deltas: &[AlgTimeDelta],
+    interval: i64,
+) -> bool {
+    const GAP_FLOOR_MS: i64 = 3000;
+    spans.windows(2).zip(deltas.windows(2)).any(|(pair, delta_pair)| {
+        let before = pair[0];
+        let after = pair[1];
+        // The gap as it appears in the corrected file.
+        let gap_start = (before + delta_pair[0]).end();
+        let gap_end = (after + delta_pair[1]).start();
+        if (gap_end - gap_start).as_i64() * interval < GAP_FLOOR_MS {
+            return false;
+        }
+        let covered_ms: i64 = reference
+            .iter()
+            .map(|span| {
+                let start = span.start().max(gap_start);
+                let end = span.end().min(gap_end);
+                (end - start).as_i64().max(0) * interval
+            })
+            .sum();
+        covered_ms > GAP_FLOOR_MS
+    })
+}
+
 fn fit_media_timing(
     reference: &[AlgTimeSpan],
     input: &[AlgTimeSpan],
@@ -509,12 +542,11 @@ pub fn synchronize(
     } else {
         &inc_aligner_timespans
     };
-    let all_input = has_splits(&alg_deltas).then(|| {
-        timings_to_alg_timespans(inc_file.timespans(), args.interval)
-            .into_iter()
-            .map(|span| span.scaled(fps_scaling_factor))
-            .collect::<Vec<_>>()
-    });
+    let all_spans: Vec<AlgTimeSpan> = timings_to_alg_timespans(inc_file.timespans(), args.interval)
+        .into_iter()
+        .map(|span| span.scaled(fps_scaling_factor))
+        .collect();
+    let all_input = has_splits(&alg_deltas).then(|| all_spans.clone());
     let reorders_cues = |deltas: &[AlgTimeDelta]| {
         all_input.as_ref().is_some_and(|spans| {
             let spread = line_filter::spread_to_all_lines(deltas, inc_file.timespans(), &inc_mask);
@@ -572,7 +604,11 @@ pub fn synchronize(
     });
     let review = alignment_review(&ref_aligner_timespans, final_input, &alg_deltas, args.interval)
         .or_else(|| reorders_cues(&alg_deltas).then_some("timing jumps put cues out of order"))
-        .or_else(|| max_offset_exceeded.then_some("the alignment would move a cue by more than --max-offset seconds"));
+        .or_else(|| max_offset_exceeded.then_some("the alignment would move a cue by more than --max-offset seconds"))
+        .or_else(|| {
+            leaves_gap_over_reference_speech(&ref_aligner_timespans, &all_spans, &alg_deltas, args.interval)
+                .then_some("the corrected timings leave a gap over reference speech")
+        });
     if let Some(reason) = review {
         eprintln!(
             "warn: low confidence alignment for '{}': {reason}. Check the result. Try a correctly timed subtitle reference, or use --no-split -g if only a constant delay is expected.",
@@ -725,5 +761,30 @@ mod tests {
             (jb.count, jb.largest_ms, jb.rewind_ms)
         );
         assert_eq!(ja.rewind_ms, 600);
+    }
+
+    #[test]
+    fn flags_a_corrected_file_gap_left_over_reference_speech() {
+        let span = |a: i64, b: i64| AlgTimeSpan::new(AlgTimePoint::from(a), AlgTimePoint::from(b));
+        let delta = |v: i64| AlgTimeDelta::from_i64(v);
+        // Continuous reference speech and a 4 s hole in the file, left by a constant shift.
+        let reference = [span(0, 10000)];
+        let input = [span(0, 1000), span(5000, 6000)];
+        let constant = [delta(0), delta(0)];
+        assert!(leaves_gap_over_reference_speech(&reference, &input, &constant, 1));
+        // The same hole over reference silence is a normal pause.
+        let silent_reference = [span(0, 1000), span(9000, 10000)];
+        assert!(!leaves_gap_over_reference_speech(
+            &silent_reference,
+            &input,
+            &constant,
+            1
+        ));
+        // A fit that closes the hole leaves nothing to flag, even over speech.
+        let closed = [delta(0), delta(-4000)];
+        assert!(!leaves_gap_over_reference_speech(&reference, &input, &closed, 1));
+        // A gap below the floor is not evidence of anything.
+        let small_gap = [span(0, 1000), span(3500, 4500)];
+        assert!(!leaves_gap_over_reference_speech(&reference, &small_gap, &constant, 1));
     }
 }

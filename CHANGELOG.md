@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add `--max-offset <seconds>`: an alignment that would move any cue by more than this is treated as low confidence. Single-file jobs warn, write nothing and exit with code 3; folder mode skips the file.
+- Warn when the corrected timings leave a gap of the input over reference speech, so a constant fit over a cut in the timeline is flagged as low confidence.
 
 ## 0.2.0
 
