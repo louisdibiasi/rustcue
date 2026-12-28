@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0
 
 - Try embedded text subtitles for media references, check their timing against audio and fall back to audio when needed. Use `--force-audio` to request audio directly.
 - Add `--list-tracks` and `--subtitle-track`. Report the selected reference in normal and JSON output. Folder jobs use the same reference selection rules.
