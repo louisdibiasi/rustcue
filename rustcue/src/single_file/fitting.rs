@@ -69,7 +69,11 @@ pub(super) fn has_splits(deltas: &[AlgTimeDelta]) -> bool {
     deltas.windows(2).any(|pair| pair[0] != pair[1])
 }
 
-pub(super) fn speech_overlap(reference: &[AlgTimeSpan], input: &[AlgTimeSpan], deltas: &[AlgTimeDelta]) -> AlgTimeDelta {
+pub(super) fn speech_overlap(
+    reference: &[AlgTimeSpan],
+    input: &[AlgTimeSpan],
+    deltas: &[AlgTimeDelta],
+) -> AlgTimeDelta {
     let shifted: Vec<_> = input.iter().zip(deltas).map(|(&span, &delta)| span + delta).collect();
     get_timeline_overlap(reference, &shifted)
 }

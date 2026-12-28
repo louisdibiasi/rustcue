@@ -2,9 +2,7 @@
 
 use subparse::timetypes::TimeSpan;
 
-use rustcue_core::{
-    TimeDelta as AlgTimeDelta, TimeSpan as AlgTimeSpan, get_timeline_overlap, prepare_spans,
-};
+use rustcue_core::{TimeDelta as AlgTimeDelta, TimeSpan as AlgTimeSpan, get_timeline_overlap, prepare_spans};
 
 use rustcue::{VideoFileHandler, timings_to_alg_timespans};
 

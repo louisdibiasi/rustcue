@@ -3,9 +3,7 @@
 use std::path::Path;
 
 use rustcue::errors::InputFileErrorKind;
-use rustcue::{
-    InputFileHandler, ProgressInfo, SubtitleFileHandler, VideoFileHandler, is_subtitle_path, video_decoder,
-};
+use rustcue::{InputFileHandler, ProgressInfo, SubtitleFileHandler, VideoFileHandler, is_subtitle_path, video_decoder};
 
 use crate::arguments::Arguments;
 

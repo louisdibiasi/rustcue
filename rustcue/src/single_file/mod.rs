@@ -12,26 +12,22 @@ use std::time::{Duration, Instant};
 use subparse::timetypes::*;
 use subparse::{SubtitleFileInterface, SubtitleFormat};
 
-use rustcue_core::{
-    TimeDelta as AlgTimeDelta, TimeSpan as AlgTimeSpan, align, align_nosplit, standard_scoring,
-};
+use rustcue_core::{TimeDelta as AlgTimeDelta, TimeSpan as AlgTimeSpan, align, align_nosplit, standard_scoring};
 
 use rustcue::errors::{TopLevelErrorKind, subparse_error};
 use rustcue::{
     InputFileHandler, NoProgressInfo, ProgressInfo, SubtitleFileHandler, VideoFileHandler, alg_delta_to_delta,
-    alg_deltas_to_timing_deltas, folder, get_subtitle_delta_groups, guess_fps_ratio, line_filter,
-    lowercase_extension, timing_to_alg_timepoint, timings_to_alg_timespans, video_decoder, write_data_to_file,
+    alg_deltas_to_timing_deltas, folder, get_subtitle_delta_groups, guess_fps_ratio, line_filter, lowercase_extension,
+    timing_to_alg_timepoint, timings_to_alg_timespans, video_decoder, write_data_to_file,
 };
 
 use crate::arguments::Arguments;
 use crate::audio_alignment::robust_splits;
 use crate::output::{LowConfidence, json_result};
 
-pub use reference::{MIN_SPEECH_MS, PreparedReference, prepare_reference_file, warn_about_guessed_encoding};
 use fitting::{fit_media_timing, has_splits, has_supported_splits, speech_overlap};
-use review::{
-    alignment_review, jump_warnings, leaves_gap_over_reference_speech, timing_jumps, verify_audio_timing,
-};
+pub use reference::{MIN_SPEECH_MS, PreparedReference, prepare_reference_file, warn_about_guessed_encoding};
+use review::{alignment_review, jump_warnings, leaves_gap_over_reference_speech, timing_jumps, verify_audio_timing};
 
 pub fn sync_file(
     reference_file_path: &Path,
