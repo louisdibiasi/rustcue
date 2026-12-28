@@ -670,7 +670,9 @@ mod tests {
     #[test]
     #[ignore = "run as a child process"]
     fn slow_fake_ffmpeg() {
-        let marker = std::env::args().skip_while(|arg| arg != "--skip").nth(1).unwrap();
+        let Some(marker) = std::env::args().skip_while(|arg| arg != "--skip").nth(1) else {
+            return; // not started by the test below
+        };
         let mut stdout = std::io::stdout();
         let _ = stdout.write_all(&[0; 8192]);
         let _ = stdout.flush();
