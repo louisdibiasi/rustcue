@@ -1935,3 +1935,43 @@ fn rejects_a_cue_ending_well_after_the_audio() {
     );
     assert_eq!(fs::read_to_string(output).unwrap(), "existing subtitle");
 }
+
+#[test]
+fn subtitle_review_uses_matched_deltas_when_leading_cues_are_ignored() {
+    let scratch = Scratch::new("subtitle-review-ignored-leading");
+    let reference = scratch.file(
+        "reference.srt",
+        "1\n00:00:05,000 --> 00:00:07,000\nFirst.\n\n\
+         2\n00:00:21,000 --> 00:00:23,000\nSecond.\n\n\
+         3\n00:00:25,000 --> 00:00:27,000\nThird.\n\n\
+         4\n00:00:29,000 --> 00:00:31,000\nFourth.\n",
+    );
+    let input = scratch.file(
+        "input.srt",
+        "1\n00:00:01,000 --> 00:00:02,000\n[sighs]\n\n\
+         2\n00:00:02,500 --> 00:00:03,500\n[cough]\n\n\
+         3\n00:00:04,000 --> 00:00:04,500\n[wind]\n\n\
+         4\n00:00:05,000 --> 00:00:07,000\nFirst.\n\n\
+         5\n00:00:15,000 --> 00:00:17,000\nSecond.\n\n\
+         6\n00:00:19,000 --> 00:00:21,000\nThird.\n\n\
+         7\n00:00:23,000 --> 00:00:25,000\nFourth.\n",
+    );
+    let output = scratch.path("output.srt");
+
+    let result = rustcue(&[&reference, &input, &output], &["-g", "--json"]);
+    assert_success(&result);
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["status"], "done");
+    assert_eq!(json["written"], true);
+    let offsets = json["offsets_ms"].as_array().unwrap();
+    assert_eq!(offsets.len(), 7);
+    assert_eq!(offsets[0].as_i64(), Some(0));
+    assert_eq!(offsets[3].as_i64(), Some(0));
+    // The aligner lands within 1 ms of the 6 s cut.
+    for offset in &offsets[4..] {
+        let offset = offset.as_i64().unwrap();
+        assert!((5999..=6000).contains(&offset), "{offset}");
+    }
+    let written = fs::read_to_string(&output).unwrap();
+    assert!(written.contains("\n00:00:05,000 --> 00:00:07,000"), "{written}");
+}

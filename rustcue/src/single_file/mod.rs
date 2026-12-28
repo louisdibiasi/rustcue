@@ -366,7 +366,8 @@ pub fn synchronize(
         );
         logln!();
     }
-    let alg_deltas = line_filter::spread_to_all_lines(&alg_deltas, inc_file.timespans(), &inc_mask);
+    let matched_deltas = alg_deltas;
+    let alg_deltas = line_filter::spread_to_all_lines(&matched_deltas, inc_file.timespans(), &inc_mask);
     let offsets_ms: Vec<i64> = alg_deltas.iter().map(|delta| delta.as_i64() * args.interval).collect();
     let split_count = offsets_ms.windows(2).filter(|pair| pair[0] != pair[1]).count();
     let deltas = alg_deltas_to_timing_deltas(&alg_deltas, args.interval);
@@ -408,8 +409,8 @@ pub fn synchronize(
                 )
             })
     } else {
-        alignment_review(&ref_aligner_timespans, final_input, &alg_deltas, args.interval)
-            .or_else(|| reorders_cues(&alg_deltas).then_some("timing jumps put cues out of order"))
+        alignment_review(&ref_aligner_timespans, final_input, &matched_deltas, args.interval)
+            .or_else(|| reorders_cues(&matched_deltas).then_some("timing jumps put cues out of order"))
             .or(max_offset_review)
             .or_else(|| {
                 leaves_gap_over_reference_speech(&ref_aligner_timespans, &all_spans, &alg_deltas, args.interval)
