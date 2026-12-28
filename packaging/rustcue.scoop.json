@@ -1,0 +1,13 @@
+{
+  "version": "0.3.0",
+  "description": "Subtitle synchronization tool",
+  "homepage": "https://github.com/louisdibiasi/rustcue",
+  "license": "GPL-3.0-only",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/louisdibiasi/rustcue/releases/download/v0.3.0/rustcue-v0.3.0-x86_64-pc-windows-msvc.zip",
+      "hash": "REPLACE_WITH_SHA256"
+    }
+  },
+  "bin": "rustcue.exe"
+}

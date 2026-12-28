@@ -2,7 +2,14 @@
 
 [Raw numbers](speed-results.json) include all trials, exit codes, peak memory and cue errors. The chart shows median elapsed time for three runs per case; it covers the 30-minute cases, and the raw results also include two- and ten-minute cases. These generated cases have a constant 2.8 second subtitle delay. Audio is a synthetic voiced tone, not real speech; the speech boundaries are quantized to seconds. The subtitle and audio inputs are not evidence of real-world accuracy or performance.
 
-The run used Windows 11, Intel64 Family 6 Model 183 Stepping 1, the optimized rustcue 0.2.0 working tree based on b73ba52, alass built from 874f02d, ffsubsync 0.5.1, FFmpeg 9.1 and Python 3.12.10. All tools used their default alignment settings. Memory is the maximum sampled sum of working sets across the process tree, including FFmpeg; shared pages may be counted more than once and short-lived peaks may be missed. Elapsed times include process startup and sampling overhead. Cue error is the larger absolute start/end error per cue; the results report both its median and worst value for each run. A failed run or cue count mismatch is shown as a failure rather than omitted from the raw data.
+The run used Windows 11, Intel64 Family 6 Model 183 Stepping 1, the pre-release working tree based on c29d142 (binary still reports 0.2.0), alass built from 874f02d, ffsubsync 0.5.1, FFmpeg 9.1 and Python 3.12.10. Background CPU activity was present, so these are provisional measurements, not an idle-machine comparison. All tools used their default alignment settings. Memory is the maximum sampled sum of working sets across the process tree, including FFmpeg; shared pages may be counted more than once and short-lived peaks may be missed. Elapsed times include process startup and sampling overhead. Cue error is the larger absolute start/end error per cue; the results report both its median and worst value for each run. A failed run or cue count mismatch is shown as a failure rather than omitted from the raw data.
+
+For the 30-minute cases, a separate run of a build from v0.2.0 commit d41208a gave the following medians, in seconds. The runs were sequential and background activity was not controlled. The [v0.2.0 raw results](speed-v020-results.json) include all trials.
+
+| Reference | This build | v0.2.0 | alass | ffsubsync |
+| --- | ---: | ---: | ---: | ---: |
+| Subtitle | 0.099 | 0.091 | 0.161 | 0.558 |
+| Audio | 0.330 | 0.370 | 0.626 | 1.773 |
 
 For a separate folder dry run on the same machine, three-run medians against b73ba52 were 3.808s to 1.222s for 25 videos with one subtitle each, and 2.610s to 0.952s for 10 videos with four subtitles each. These generated cases improved by 3.1x and 2.7x respectively; the individual folder trials were not recorded here. Folder mode processes up to four videos at a time and reads each video's audio once for its subtitles. Results depend on the machine and media; long-video decoding still takes a substantial share of runtime.
 

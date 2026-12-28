@@ -36,13 +36,13 @@ The first command previews changes. Folder mode keeps backups, skips uncertain m
 
 ## Speed
 
-These are medians of three runs on generated inputs on one Windows machine. They do not predict real-media speed or accuracy. At two minutes, alass was slightly faster for a subtitle reference. ffsubsync had lower median cue error on the two- and ten-minute generated audio cases. See [all results and methods](docs/speed.md).
+These are medians of three runs on generated inputs on one Windows machine. Background activity may affect the results, which do not predict real-media speed or accuracy. See [all results and methods](docs/speed.md).
 
 ![Speed with 30-minute subtitle and audio references](docs/speed.svg)
 
 ## Limits
 
-Check the result before deleting a backup. Audio can align badly, and some bad results give no warning. On very long audio (over an hour), the corrected file can still be off by more than a minute; rustcue flags this as low confidence. See [formats and folder behavior](docs/formats.md) and the [integration guide](docs/integrations.md).
+Check the result before deleting a backup. Audio can align badly, and some bad results give no warning. In one 84-minute briefing, the result was off by more than a minute and flagged as low confidence. See [formats and folder behavior](docs/formats.md) and the [integration guide](docs/integrations.md).
 
 ## Contributing
 

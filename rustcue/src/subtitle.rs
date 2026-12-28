@@ -129,6 +129,16 @@ impl TextSubtitle {
         Ok((timespans, matches, edits))
     }
 
+    pub(crate) fn would_clamp_idx_timestamp(&self, corrected: &[TimeSpan]) -> bool {
+        matches!(self.clock, Clock::Idx)
+            && self.edits.iter().any(|edit| {
+                corrected.get(edit.cue).is_some_and(|span| {
+                    let time = span.start.msecs();
+                    time != edit.time && i128::from(time) - i128::from(edit.delay) < 0
+                })
+            })
+    }
+
     pub(crate) fn write(self, corrected: &[TimeSpan], allow_negative_timestamps: bool) -> Result<Vec<u8>> {
         let mut replacements = Vec::new();
         for edit in self.edits {

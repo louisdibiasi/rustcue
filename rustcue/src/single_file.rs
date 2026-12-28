@@ -596,11 +596,12 @@ pub fn synchronize(
     let split_count = offsets_ms.windows(2).filter(|pair| pair[0] != pair[1]).count();
     let deltas = alg_deltas_to_timing_deltas(&alg_deltas, args.interval);
     let max_offset_exceeded = args.max_offset_ms.is_some_and(|limit| {
-        offsets_ms
-            .iter()
-            .map(|offset_ms| offset_ms.unsigned_abs())
-            .max()
-            .is_some_and(|offset_ms| offset_ms > limit as u64)
+        inc_file.timespans().iter().zip(&offsets_ms).any(|(span, offset)| {
+            [span.start.msecs(), span.end.msecs()].into_iter().any(|original| {
+                let scaled = (original as f64 * fps_scaling_factor) as i64;
+                (i128::from(scaled) + i128::from(*offset) - i128::from(original)).unsigned_abs() > limit as u128
+            })
+        })
     });
     let review = alignment_review(&ref_aligner_timespans, final_input, &alg_deltas, args.interval)
         .or_else(|| reorders_cues(&alg_deltas).then_some("timing jumps put cues out of order"))
@@ -696,6 +697,12 @@ pub fn synchronize(
     if output_file_format == SubtitleFormat::VobSubIdx {
         warnings.push("IDX output has timing format restrictions".to_string());
         logln!("warn: writing to an '.idx' file can lead to unexpected results due to restrictions of this format");
+    }
+
+    if !args.allow_negative_timestamps && inc_file.would_clamp_idx_timestamp(&corrected_timespans) {
+        let warning = "IDX timestamps were clamped after subtracting the delay; output timing may be incorrect";
+        warnings.push(warning.to_string());
+        logln!("warn: {warning}");
     }
 
     let was_in_sync = folder::is_already_in_sync(inc_file.timespans(), &corrected_timespans);

@@ -339,6 +339,12 @@ impl SubtitleFileHandler {
         self.text.is_some()
     }
 
+    pub fn would_clamp_idx_timestamp(&self, corrected: &[TimeSpan]) -> bool {
+        self.text
+            .as_ref()
+            .is_some_and(|text| text.would_clamp_idx_timestamp(corrected))
+    }
+
     pub fn retime(self, corrected: &[TimeSpan], allow_negative_timestamps: bool) -> anyhow::Result<Vec<u8>> {
         use anyhow::Context;
         anyhow::ensure!(

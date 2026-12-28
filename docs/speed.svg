@@ -6,22 +6,22 @@
 <text x="24" y="57" font-size="14">Generated inputs · median of 3 runs · lower is faster</text>
 <text x="24" y="90" font-size="16" font-weight="bold">Subtitle reference, 30 minutes</text>
 <text x="24" y="121" font-size="14">rustcue</text>
-<rect x="260" y="104" width="23.01" height="23" fill="#2f81f7"/>
-<text x="291.01" y="120" font-size="13">0.090 s</text>
+<rect x="260" y="104" width="24.89" height="23" fill="#2f81f7"/>
+<text x="292.89" y="120" font-size="13">0.099 s</text>
 <text x="24" y="153" font-size="14">alass</text>
-<rect x="260" y="136" width="41.98" height="23" fill="#6e7681"/>
-<text x="309.98" y="152" font-size="13">0.164 s</text>
+<rect x="260" y="136" width="40.30" height="23" fill="#6e7681"/>
+<text x="308.30" y="152" font-size="13">0.161 s</text>
 <text x="24" y="185" font-size="14">ffsubsync</text>
-<rect x="260" y="168" width="140.20" height="23" fill="#6e7681"/>
-<text x="393.20" y="184" text-anchor="end" font-size="13" fill="#fff">0.546 s</text>
+<rect x="260" y="168" width="139.99" height="23" fill="#6e7681"/>
+<text x="392.99" y="184" text-anchor="end" font-size="13" fill="#fff">0.558 s</text>
 <text x="24" y="230" font-size="16" font-weight="bold">Audio reference, 30 minutes</text>
 <text x="24" y="261" font-size="14">rustcue</text>
-<rect x="260" y="244" width="81.71" height="23" fill="#2f81f7"/>
-<text x="334.71" y="260" text-anchor="end" font-size="13" fill="#fff">0.318 s</text>
+<rect x="260" y="244" width="82.90" height="23" fill="#2f81f7"/>
+<text x="335.90" y="260" text-anchor="end" font-size="13" fill="#fff">0.330 s</text>
 <text x="24" y="293" font-size="14">alass</text>
-<rect x="260" y="276" width="160.43" height="23" fill="#6e7681"/>
-<text x="413.43" y="292" text-anchor="end" font-size="13" fill="#fff">0.625 s</text>
+<rect x="260" y="276" width="157.05" height="23" fill="#6e7681"/>
+<text x="410.05" y="292" text-anchor="end" font-size="13" fill="#fff">0.626 s</text>
 <text x="24" y="325" font-size="14">ffsubsync</text>
 <rect x="260" y="308" width="445.00" height="23" fill="#6e7681"/>
-<text x="698.00" y="324" text-anchor="end" font-size="13" fill="#fff">1.734 s</text>
+<text x="698.00" y="324" text-anchor="end" font-size="13" fill="#fff">1.773 s</text>
 </g></svg>

@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - Fix VobSub `.idx` output able to write negative timestamps: the negative-timing check ran on the corrected absolute times, but the written value also subtracts the file's `delay:` field, so a cue could stay non-negative in absolute time and still be written negative. The written value is now clamped to zero like the corrected times are, unless `--allow-negative-timestamps` is set.
 - Add `--max-offset <seconds>`: an alignment that would move any cue by more than this is treated as low confidence. Single-file jobs warn, write nothing and exit with code 3; folder mode skips the file.
+- Include frame-rate changes when checking the maximum cue movement.
+- Warn when clamping an IDX timestamp after its delay changes the intended timing.
 - Warn when the corrected timings leave a gap of the input over reference speech, so a constant fit over a cut in the timeline is flagged as low confidence.
 
 ## 0.2.0

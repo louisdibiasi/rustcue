@@ -391,13 +391,33 @@ fn idx_timestamps_that_would_be_written_negative_are_clamped_to_zero() {
         "delay: 99:00:00:000\ntimestamp: 00:00:01:000\ntimestamp: 00:00:02:000\n",
     );
     let output = scratch.path("output.idx");
-    assert_success(&rustcue(&[&reference, &input, &output], &["-l", "-g"]));
-    let written = fs::read_to_string(output).unwrap();
+    let result = rustcue(&[&reference, &input, &output], &["-l", "-g", "--json"]);
+    assert_success(&result);
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(
+        json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().is_some_and(|s| s.contains("IDX timestamps were clamped")))
+    );
+    let written = fs::read_to_string(&output).unwrap();
     for line in written.lines() {
         if line.trim_start().starts_with("timestamp:") {
             assert!(!line.contains('-'), "timestamp was written as a negative value: {line}");
         }
     }
+    let result = rustcue(&[&reference, &input, &output], &["-l", "-g", "--json", "-n"]);
+    assert_success(&result);
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(
+        !json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().is_some_and(|s| s.contains("IDX timestamps were clamped")))
+    );
+    assert!(fs::read_to_string(output).unwrap().contains("timestamp: -"));
 }
 
 #[test]
@@ -1084,6 +1104,37 @@ fn json_result_and_dry_run_are_machine_readable() {
     assert_eq!(value["written"], true);
     assert!(value["split_count"].as_u64().unwrap() > 0);
     assert!(output.exists());
+}
+
+#[test]
+fn max_offset_accounts_for_framerate_scaling() {
+    let scratch = Scratch::new("max-offset-rate");
+    let mut state = 3_i64;
+    let mut next = |limit| {
+        state = state * 48_271 % 2_147_483_647;
+        state % limit
+    };
+    let cues: Vec<_> = (0..180)
+        .map(|i| {
+            let start = 5000 + i * 20_600 + next(16_600);
+            (start, start + 450 + next(2350))
+        })
+        .collect();
+    let input: Vec<_> = cues
+        .iter()
+        .map(|&(a, b)| {
+            (
+                (a as f64 * 24. / 25.).round() as i64 + 1337,
+                (b as f64 * 24. / 25.).round() as i64 + 1337,
+            )
+        })
+        .collect();
+    let reference = scratch.file("reference.srt", &timed_srt(&cues));
+    let input = scratch.file("input.srt", &timed_srt(&input));
+    let output = scratch.path("output.srt");
+    let result = rustcue(&[&reference, &input, &output], &["--max-offset", "10", "--json"]);
+    assert_eq!(result.status.code(), Some(3), "{:?}", result);
+    assert!(!output.exists());
 }
 
 #[test]
