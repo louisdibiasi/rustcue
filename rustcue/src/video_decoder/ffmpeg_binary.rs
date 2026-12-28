@@ -251,6 +251,13 @@ fn drain(mut pipe: impl Read + Send + 'static) -> JoinHandle<std::io::Result<Vec
     })
 }
 
+/// Kills and reaps ffmpeg when its output is being abandoned. Failures are ignored because
+/// the caller is already returning the more useful error.
+fn stop_child(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl VideoDecoderFFmpegBinary {
     /// Samples are pushed in 8kHz mono/single-channel format.
     pub fn decode<T>(
@@ -417,9 +424,10 @@ impl VideoDecoderFFmpegBinary {
 
         loop {
             let read_start = track_timings.then(Instant::now);
-            let read_bytes = stdout
-                .read(&mut data)
-                .map_err(|source| DecoderErrorKind::ReadError.with_source(source))?;
+            let read_bytes = stdout.read(&mut data).map_err(|source| {
+                stop_child(&mut ffmpeg_process);
+                DecoderErrorKind::ReadError.with_source(source)
+            })?;
             if let (Some(t), Some(start)) = (timings.as_deref_mut(), read_start) {
                 t.ffmpeg_read += start.elapsed();
             }
@@ -446,9 +454,10 @@ impl VideoDecoderFFmpegBinary {
             }
 
             if !samples.is_empty() {
-                receiver
-                    .push_samples(&samples)
-                    .map_err(|source| DecoderErrorKind::AudioSegmentProcessingFailed.with_source(source))?;
+                receiver.push_samples(&samples).map_err(|source| {
+                    stop_child(&mut ffmpeg_process);
+                    DecoderErrorKind::AudioSegmentProcessingFailed.with_source(source)
+                })?;
                 total_samples += samples.len() as i64;
                 let steps = total_samples / PROGRESS_PRESCALER;
                 while reported_steps < steps {
@@ -654,5 +663,61 @@ mod tests {
         let metadata: Metadata = serde_json::from_str(json).unwrap();
 
         assert_eq!(metadata.streams.len(), 2);
+    }
+
+    /// Stands in for an ffmpeg that is still working when the caller gives up: it writes some
+    /// audio, waits, then records that it survived. The marker path arrives as a `--skip` value.
+    #[test]
+    #[ignore = "run as a child process"]
+    fn slow_fake_ffmpeg() {
+        let marker = std::env::args().skip_while(|arg| arg != "--skip").nth(1).unwrap();
+        let mut stdout = std::io::stdout();
+        let _ = stdout.write_all(&[0; 8192]);
+        let _ = stdout.flush();
+        std::thread::sleep(Duration::from_secs(2));
+        std::fs::write(marker, "still running").unwrap();
+    }
+
+    struct FailingReceiver;
+
+    impl crate::video_decoder::AudioReceiver for FailingReceiver {
+        type Output = ();
+        type Error = std::io::Error;
+
+        fn push_samples(&mut self, _samples: &[i16]) -> Result<(), std::io::Error> {
+            Err(std::io::Error::other("receiver failed"))
+        }
+
+        fn finish(self) -> Result<(), std::io::Error> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stops_ffmpeg_when_the_receiver_fails() {
+        let marker = std::env::temp_dir().join(format!("rustcue-orphan-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let args: Vec<OsString> = [
+            "--exact".into(),
+            "video_decoder::ffmpeg_binary::tests::slow_fake_ffmpeg".into(),
+            "--ignored".into(),
+            "--nocapture".into(),
+            "--skip".into(),
+            OsString::from(&marker),
+        ]
+        .into();
+
+        let error = VideoDecoderFFmpegBinary::extract_audio_stream(
+            FailingReceiver,
+            crate::NoProgressInfo {},
+            std::env::current_exe().unwrap(),
+            &args,
+            None,
+            None,
+        )
+        .unwrap_err();
+        std::thread::sleep(Duration::from_secs(4));
+
+        assert!(!marker.exists(), "ffmpeg kept running after the error: {error:?}");
     }
 }
