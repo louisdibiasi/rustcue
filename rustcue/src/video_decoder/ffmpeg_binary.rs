@@ -328,8 +328,6 @@ impl VideoDecoderFFmpegBinary {
             OsString::from("-v"),
             OsString::from("error"),
             OsString::from("-nostdin"),
-            // FFmpeg can otherwise return success after dropping corrupt packets.
-            OsString::from("-xerror"),
             // Keep the selected track on the same timeline as the video.
             OsString::from("-copyts"),
             OsString::from("-start_at_zero"),
@@ -367,7 +365,15 @@ impl VideoDecoderFFmpegBinary {
 
         progress_handler.init(num_samples);
 
-        Self::extract_audio_stream(receiver, progress_handler, ffmpeg_path.clone(), &args, timings).map_err(|source| {
+        Self::extract_audio_stream(
+            receiver,
+            progress_handler,
+            ffmpeg_path.clone(),
+            &args,
+            timings,
+            duration,
+        )
+        .map_err(|source| {
             DecoderErrorKind::FailedExtractingAudio {
                 file_path: file_path_buf.clone(),
                 cmd_path: ffmpeg_path.clone(),
@@ -383,6 +389,7 @@ impl VideoDecoderFFmpegBinary {
         ffmpeg_path: PathBuf,
         args: &[OsString],
         mut timings: Option<&mut super::DecodeTimings>,
+        duration: Option<f64>,
     ) -> Result<T, DecoderError> {
         let mut ffmpeg_process: Child = Command::new(ffmpeg_path.clone())
             .args(args)
@@ -474,12 +481,23 @@ impl VideoDecoderFFmpegBinary {
         let stderr_str = String::from_utf8_lossy(&stderr_data);
         match exit_code {
             Some(0) => {
-                // With -v error, even a zero exit may report a damaged input and partial audio.
-                if !stderr_str.trim().is_empty() {
+                let decoded = total_samples as f64 / 8000.0;
+                if duration.is_some_and(|expected| decoded < expected - 1.0) {
                     return Err(DecoderErrorKind::ProcessErrorMessage {
-                        msg: stderr_str.into_owned(),
+                        msg: format!("decoded audio is shorter than its reported duration ({decoded:.1}s)"),
                     }
                     .into());
+                }
+                if !stderr_str.trim().is_empty() {
+                    let complete = duration.is_some_and(|expected| decoded >= expected - 1.0);
+                    let diagnostic = stderr_str.to_ascii_lowercase();
+                    if !complete || diagnostic.contains("invalid pcm packet") || diagnostic.contains("partial file") {
+                        return Err(DecoderErrorKind::ProcessErrorMessage {
+                            msg: stderr_str.into_owned(),
+                        }
+                        .into());
+                    }
+                    eprintln!("warn: audio decode reported errors; check the result");
                 }
                 if leftover.is_some() {
                     return Err(DecoderErrorKind::IncompleteSample.into());
@@ -586,6 +604,7 @@ mod tests {
                 crate::NoProgressInfo {},
                 std::env::current_exe().unwrap(),
                 &args,
+                None,
                 None,
             ))
         });

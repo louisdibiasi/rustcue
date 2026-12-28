@@ -238,7 +238,13 @@ pub fn choose(
         let sub = match extract(&path, stream.index) {
             Ok(sub) => sub,
             Err(error) if error.is::<rustcue::video_decoder::MissingToolsError>() => return Err(error),
-            Err(_) => continue,
+            Err(error) => {
+                logln!(
+                    "warn: could not extract embedded subtitle stream {}: {error:#}",
+                    stream.index
+                );
+                continue;
+            }
         };
         if reasonable(&sub, duration) {
             match verify(&sub) {

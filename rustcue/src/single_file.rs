@@ -235,9 +235,7 @@ pub fn sync_file(
     synchronized.warnings.extend(input_encoding);
     synchronized.warnings.extend(reference_encoding);
     let write_start = Instant::now();
-    let blocked = !args.allow_low_confidence
-        && (synchronized.max_offset_exceeded
-            || (args.json || ref_file.review_audio.is_some()) && synchronized.review.is_some());
+    let blocked = !args.allow_low_confidence && synchronized.review.is_some();
     let written = !args.dry_run && !blocked;
     let result = json_result(&synchronized, args, output_file_path, written, &ref_file.description);
     if written {
@@ -264,6 +262,7 @@ pub fn sync_file(
         );
     }
     if blocked {
+        eprintln!("output not written; use --allow-low-confidence to write it anyway");
         return Err(LowConfidence(result).into());
     }
     Ok(args.json.then_some(result))
@@ -283,8 +282,6 @@ pub struct Synchronized {
     /// Whether the correction is too small to matter.
     pub was_in_sync: bool,
     pub review: Option<&'static str>,
-    /// Whether the alignment moved a cue further than `--max-offset` allows.
-    pub max_offset_exceeded: bool,
     pub fps_scale: f64,
     pub offsets_ms: Vec<i64>,
     pub split_count: usize,
@@ -761,6 +758,20 @@ pub fn synchronize(
     if let Some(reason) = review {
         warnings.push(reason.to_string());
     }
+    for (index, pair) in offsets_ms.windows(2).enumerate() {
+        if pair[0] != pair[1] {
+            let ms = corrected_timespans[index + 1].start.msecs().max(0);
+            let seconds = ms / 1000;
+            let warning = format!(
+                "timing changes at {:02}:{:02}:{:02}; check nearby cues",
+                seconds / 3600,
+                seconds / 60 % 60,
+                seconds % 60
+            );
+            eprintln!("warn: {warning}");
+            warnings.push(warning);
+        }
+    }
     if corrected_timespans.iter().any(|ts| ts.start.is_negative()) {
         warnings.push("some subtitles have negative timestamps".to_string());
         logln!("warn: some subtitles now have negative timings, which can cause invalid subtitle files");
@@ -810,7 +821,6 @@ pub fn synchronize(
         data,
         was_in_sync,
         review,
-        max_offset_exceeded,
         fps_scale: fps_scaling_factor,
         offsets_ms,
         split_count,

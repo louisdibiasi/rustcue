@@ -714,7 +714,10 @@ fn uses_a_scene_of_parenthesized_dialogue_for_matching() {
     let input = scratch.file("input.srt", &scenes(4, 14));
     let output_path = scratch.path("output.srt");
 
-    assert_success(&rustcue(&[&reference, &input, &output_path], &["-g"]));
+    assert_success(&rustcue(
+        &[&reference, &input, &output_path],
+        &["-g", "--allow-low-confidence"],
+    ));
 
     assert_eq!(fs::read_to_string(&output_path).unwrap(), scenes(0, 0));
 }
@@ -1118,6 +1121,15 @@ fn json_result_and_dry_run_are_machine_readable() {
     let value: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
     assert_eq!(value["written"], true);
     assert!(value["split_count"].as_u64().unwrap() > 0);
+    let warnings = value["warnings"].as_array().unwrap();
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|w| w.as_str().unwrap().contains("timing changes at"))
+            .count(),
+        value["split_count"].as_u64().unwrap() as usize
+    );
+    assert!(String::from_utf8_lossy(&run.stderr).contains("timing changes at"));
     assert!(output.exists());
 }
 
@@ -1208,6 +1220,10 @@ fn max_offset_refuses_alignments_that_move_cues_too_far() {
     assert!(!output.exists());
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains("warn: low confidence alignment"), "{stderr}");
+    assert!(
+        stderr.contains("not written") && stderr.contains("--allow-low-confidence"),
+        "{stderr}"
+    );
 
     // A dry run reports the refusal too, without writing.
     let run = rustcue(
@@ -1452,6 +1468,30 @@ fn embedded_tracks_are_selected_and_can_be_overridden() {
     let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(json["reference"], "embedded subtitle stream 2");
     assert!(worst_cue_error(&output_path, &cues) <= 10);
+    let unrelated = scratch.file(
+        "unrelated.srt",
+        &timed_srt(&[(200_000, 201_000), (210_000, 211_000), (220_000, 221_000)]),
+    );
+    for json_mode in [false, true] {
+        for allow in [false, true] {
+            let target = scratch.path(&format!("review-{json_mode}-{allow}.srt"));
+            let mut flags = vec!["--subtitle-track", "2", "--no-split", "-g"];
+            if json_mode {
+                flags.push("--json");
+            }
+            if allow {
+                flags.push("--allow-low-confidence");
+            }
+            let run = rustcue(&[&video, &unrelated, &target], &flags);
+            assert_eq!(
+                run.status.code(),
+                Some(if allow { 0 } else { 3 }),
+                "{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            assert_eq!(target.exists(), allow);
+        }
+    }
     let explicit = rustcue(
         &[&video, &input, &output_path],
         &["--json", "--subtitle-track", "1", "--no-split", "-g"],
@@ -1746,6 +1786,37 @@ fn limits_automatic_track_attempts_but_allows_an_explicit_late_track() {
         assert_eq!(json["reference"], reference);
         assert!(worst_cue_error(&output, &cues) <= 200);
     }
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn damaged_mp3_with_small_midstream_glitch_can_be_used() {
+    let scratch = Scratch::new("damaged-mp3");
+    let wav = scratch.path("voice.wav");
+    fs::write(&wav, wav_with_speech(&[(2, 4), (7, 9), (13, 16), (20, 22)], 28)).unwrap();
+    let mp3 = scratch.path("voice.mp3");
+    let ffmpeg = std::env::var_os("RUSTCUE_FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into());
+    assert_success(
+        &Command::new(ffmpeg)
+            .args(["-v", "error", "-y", "-i"])
+            .arg(&wav)
+            .arg(&mp3)
+            .output()
+            .unwrap(),
+    );
+    let mut data = fs::read(&mp3).unwrap();
+    let middle = data.len() / 2;
+    data[middle..middle + 600].fill(0);
+    fs::write(&mp3, data).unwrap();
+    let input = scratch.file(
+        "input.srt",
+        &timed_srt(&[(2000, 4000), (7000, 9000), (13000, 16000), (20000, 22000)]),
+    );
+    let output = scratch.path("out.srt");
+    let result = rustcue(&[&mp3, &input, &output], &["--force-audio", "--no-split", "-g"]);
+    assert_success(&result);
+    assert!(output.exists());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("decode"));
 }
 
 #[test]

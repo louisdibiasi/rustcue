@@ -49,9 +49,9 @@ jobs:
         shell: bash
         run: |
           mkdir package
-          cp "target/$TARGET/release/rustcue" LICENSE README.md benchmark.py benchmark_speed.py package/
+          cp "target/$TARGET/release/rustcue" LICENSE README.md package/
           cp -R docs package/
-          tar -czf "$ARCHIVE" -C package rustcue LICENSE README.md benchmark.py benchmark_speed.py docs
+          tar -czf "$ARCHIVE" -C package rustcue LICENSE README.md docs
           mkdir smoke
           tar -xzf "$ARCHIVE" -C smoke
           smoke/rustcue --version
@@ -59,7 +59,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -LiteralPath "target/$env:TARGET/release/rustcue.exe", LICENSE, README.md, benchmark.py, benchmark_speed.py, docs -DestinationPath $env:ARCHIVE
+          Compress-Archive -LiteralPath "target/$env:TARGET/release/rustcue.exe", LICENSE, README.md, docs -DestinationPath $env:ARCHIVE
           Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath smoke
           & .\smoke\rustcue.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

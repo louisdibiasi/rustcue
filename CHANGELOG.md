@@ -4,11 +4,11 @@
 
 - Try embedded text subtitles for media references, check their timing against audio and fall back to audio when needed. Use `--force-audio` to request audio directly.
 - Add `--list-tracks` and `--subtitle-track`. Report the selected reference in normal and JSON output. Folder jobs use the same reference selection rules.
-- Refine the cue boundary around timing jumps and check proposed audio alignments against a second speech detector. Low-confidence audio results exit with code 3 before writing in single-file mode and are skipped in folder mode.
+- Refine the cue boundary around timing jumps and check proposed audio alignments against a second speech detector. Low-confidence results exit with code 3 before writing in single-file mode and are skipped in folder mode.
 - Add `--allow-low-confidence` to write a flagged single-file result anyway, including one exceeding `--max-offset`. Dry runs still do not write.
 - Media decoding now stops on FFmpeg decoding errors instead of accepting potentially incomplete audio. JSON results add a `reference` field, and `--list-tracks` emits a track listing when used with `--json`.
 - Run both speech detectors during the same audio decode and share the detected spans across subtitles for the same media file in folder mode.
-- Refuse partial audio decodes that report errors. Fix track listing for media filenames that start with a dash and report missing FFmpeg or FFprobe consistently for track commands.
+- Warn on recoverable audio decode errors and refuse incomplete decodes when detected. Report each timing jump for inspection. Fix track listing for media filenames that start with a dash and report missing FFmpeg or FFprobe consistently for track commands.
 - Add a reproducible accuracy corpus built from public-domain narration and document its results and limits.
 
 ## 0.3.0

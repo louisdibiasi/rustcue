@@ -175,7 +175,7 @@ pub fn command() -> Command {
         .arg(Arg::new("force-audio").long("force-audio").action(ArgAction::SetTrue).conflicts_with("subtitle-track")
             .help("Use audio instead of embedded subtitles"))
         .arg(Arg::new("allow-low-confidence").long("allow-low-confidence").action(ArgAction::SetTrue).conflicts_with("folder")
-            .help("Write a low-confidence single-file result anyway, including when --max-offset is exceeded"))
+            .help("Write a low-confidence single-file result anyway, including when --max-offset is exceeded; existing output is replaced without a backup"))
         .arg(Arg::new("subtitle-track").long("subtitle-track").value_name("STREAM").conflicts_with_all(["force-audio", "index"])
             .help("Use a specific embedded text subtitle by absolute FFprobe stream index"))
         .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).conflicts_with("folder")
@@ -267,7 +267,7 @@ pub fn command() -> Command {
             .long("index")
             .value_name("STREAM")
         )
-        .after_help("Media references use a suitable embedded text subtitle by default, falling back to audio. --index selects audio; --force-audio restores audio-only selection. Low-confidence audio results exit 3 without writing; use --allow-low-confidence to write anyway. Folder mode skips low-confidence results. Formats: SRT, ASS/SSA, VobSub IDX and MicroDVD SUB. Video and audio references require FFmpeg and FFprobe.")
+        .after_help("Media references use a suitable embedded text subtitle by default, falling back to audio. --index selects audio; --force-audio restores audio-only selection. Low-confidence results exit 3 without writing; use --allow-low-confidence to write anyway. Folder mode skips low-confidence results. Timing jumps are reported for inspection. The '_' debug input extracts the selected reference; use --force-audio to see detected speech. Formats: SRT, ASS/SSA, VobSub IDX and MicroDVD SUB. Video and audio references require FFmpeg and FFprobe.")
 }
 
 /// Shown instead of an error about missing arguments.

@@ -409,21 +409,6 @@ impl VideoFileHandler {
         )
     }
 
-    /// Decode speech with the energy detector for independent timing verification.
-    pub fn open_audio_for_review(
-        file_path: &Path,
-        audio_index: Option<usize>,
-        progress: impl video_decoder::ProgressHandler,
-    ) -> Result<Self, InputVideoError> {
-        Self::decode_speech(
-            file_path,
-            audio_index,
-            progress,
-            None,
-            video_decoder::ChunkedAudioReceiver::new(80, speech_detection::Energy::default()),
-        )
-    }
-
     /// Run both speech detectors over the same decoded audio stream.
     pub fn open_video_file_with_review(
         file_path: &Path,
