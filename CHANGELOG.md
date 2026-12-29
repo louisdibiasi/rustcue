@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1
+
+- Fix a missing blank line in an SRT file leaving the next cue at its old time without a warning.
+- Fix folder mode being able to replace a file another program created at the backup name.
+- Fix overlapping cues being reported as a gap and refused.
+- Keep milliseconds when retiming ASS timestamps that have them.
+- Limit how much FFprobe output is read.
+- Exit with code 2, not 1, for an invalid option value.
+- `rustcue-core`: reject time ranges too large to align instead of returning a wrong result. Add `try_align_nosplit`; `align` and `align_nosplit` panic on such a range.
+
 ## 0.5.0
 
 - Add `--recursive` to folder mode. Videos and subtitles are paired within each folder, and links to folders are not followed.
