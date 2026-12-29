@@ -225,12 +225,9 @@ fn command(out_dir: bool, new_mode: bool) -> Command {
                     .conflicts_with_all(["folder", "list-tracks"])
                     .conflicts_with_all(positional.clone())
                     .help("Read ordered reference, input and output triples from a JSON file"),
-            )
-            .after_help(format!("{BATCH_HELP}\n\n{MEDIA_HELP}"));
-    } else {
-        cmd = cmd.after_help(MEDIA_HELP);
+            );
     }
-    cmd
+    cmd.after_help(format!("{BATCH_HELP}\n\n{MEDIA_HELP}"))
         .arg(Arg::new("folder")
             .short('f')
             .long("folder")
@@ -366,6 +363,10 @@ Fix all subtitles in a folder, with backups:
 
     rustcue --folder \"D:\\Shows\\Season 1\"
 
+Fix several subtitles with one reference, into a folder that exists:
+
+    rustcue movie.mkv --out-dir fixed movie.en.srt movie.fr.srt
+
 {}\n",
         command(false, false).render_help()
     )
@@ -406,11 +407,13 @@ pub fn parse_args(argv: Vec<OsString>) -> anyhow::Result<(Job, Arguments)> {
     } else {
         let reference = matches.get_one::<PathBuf>("reference-file").unwrap().clone();
         if out_dir {
-            let inputs: Vec<_> = matches
-                .get_many::<PathBuf>("incorrect-sub-file")
-                .unwrap()
-                .cloned()
-                .collect();
+            let inputs = matches.get_many::<PathBuf>("incorrect-sub-file").unwrap().cloned();
+            // Windows shells pass wildcards on to the program.
+            #[cfg(windows)]
+            let inputs = crate::wildcard::expand_all(inputs)
+                .map_err(|error| clap::Error::raw(clap::error::ErrorKind::ValueValidation, format!("{error:#}\n")))?;
+            #[cfg(not(windows))]
+            let inputs: Vec<_> = inputs.collect();
             if matches.get_flag("single") && inputs.len() != 1 {
                 return Err(usage_error("--single requires exactly one input").into());
             }

@@ -34,7 +34,7 @@ rustcue REF --single INPUT OUTPUT
 rustcue --batch --manifest jobs.json [options]
 ```
 
-`--out-dir` uses each input's basename and extension. Create the destination directory before running the command. One input selects the single-file schema, and two or more inputs select the batch schema. `--batch` forces batch even for one input. `--single` requires one input and accepts the three-positional form. Quote paths containing spaces and put `--` before input names starting with a hyphen. The shell handles any wildcard expansion.
+`--out-dir` uses each input's basename and extension. Create the destination directory before running the command. One input selects the single-file schema, and two or more inputs select the batch schema. `--batch` forces batch even for one input. `--single` requires one input and accepts the three-positional form. Quote paths containing spaces and put `--` before input names starting with a hyphen. On Windows, rustcue expands `*` and `?` in the last part of an input path and sorts the matches by name. Other shells expand wildcards themselves.
 
 A UTF-8 manifest has `schema_version: 1` and a nonempty ordered `jobs` array. Relative paths are resolved from the manifest's directory. Options such as `--max-offset`, `--subtitle-track`, and `--dry-run` apply to every job.
 
@@ -48,7 +48,7 @@ A UTF-8 manifest has `schema_version: 1` and a nonempty ordered `jobs` array. Re
 }
 ```
 
-Outputs must be new with `--out-dir` or `--manifest`. Duplicate destinations and destinations that alias an input or reference invalidate the plan before any alignment or write. Existing destinations and per-file I/O errors fail those jobs. rustcue publishes each successful output without replacing any file that appears at its destination during the run. Batch prepares a shared reference once and works through one reference group at a time. The final per-file results follow input or manifest order. Batch and output-directory modes are incompatible with `--folder`, `--list-tracks`, and reference extraction.
+Outputs must be new with `--out-dir` or `--manifest`. Duplicate destinations and destinations that alias an input or reference invalidate the plan before any alignment or write. Existing destinations and per-file I/O errors fail those jobs. rustcue publishes each successful output without replacing any file that appears at its destination during the run. Batch prepares a shared reference once. When every reference is a subtitle file, up to eight jobs run at the same time (at most half of the CPU threads); batches with a media reference run one job at a time. Diagnostics are grouped by reference and appear as soon as every earlier job is done. The final per-file results follow input or manifest order. Batch and output-directory modes are incompatible with `--folder`, `--list-tracks`, and reference extraction.
 
 Batch JSON has `schema_version: 1`, `status: "batch"`, `dry_run`, `written` (true if any file was written), `exit_code`, `summary`, and `files`. The summary counts `total`, `written`, `dry_run`, `needs_review`, and `error`. Each file has a zero-based `index`, `reference_path`, `input_path`, `output_path`, `status`, `exit_code`, `written`, and `warnings`. Completed calculations include the single-file correction fields. Runtime failures include `error`. A low-confidence override keeps the low confidence and warnings. A dry run keeps the per-file refusal codes and writes no files.
 

@@ -31,6 +31,8 @@ mod console;
 mod embedded;
 mod output;
 mod single_file;
+#[cfg(windows)]
+mod wildcard;
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -66,6 +68,13 @@ fn run(argv: Vec<OsString>) -> anyhow::Result<(i32, Option<Payload>)> {
     }
 }
 
+/// Each worker of a folder job can keep one FFmpeg process busy.
+const MAX_FOLDER_WORKERS: usize = 4;
+
+fn available_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
 fn sync_folder(folder: &Path, args: &crate::arguments::Arguments) -> anyhow::Result<()> {
     let total_start = Instant::now();
     let plan = rustcue::folder::plan_folder(folder, args.recursive)?;
@@ -73,7 +82,7 @@ fn sync_folder(folder: &Path, args: &crate::arguments::Arguments) -> anyhow::Res
     let outcomes = rustcue::folder::sync_all_parallel(
         &plan,
         args.dry_run,
-        std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
+        available_threads().min(MAX_FOLDER_WORKERS),
         |video| {
             logln!();
             prepare_reference_file(video, args, None, true)

@@ -3,7 +3,9 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
+#[cfg(any(not(windows), test))]
+use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
@@ -12,6 +14,7 @@ use subparse::timetypes::{TimePoint, TimeSpan};
 #[cfg(not(windows))]
 use tempfile::NamedTempFile;
 
+use crate::ordered::{OrderedLog, buffer_diagnostics, run_ordered};
 use crate::{is_subtitle_path, lowercase_extension, read_file_to_bytes};
 
 const VIDEO_EXTENSIONS: [&str; 18] = [
@@ -296,7 +299,8 @@ fn sync_pair<Reference>(
     outcomes
 }
 
-/// Process separate videos concurrently, retaining plan order in the returned outcomes.
+/// Process separate videos concurrently, retaining plan order in the returned outcomes. The log of
+/// each video is written as soon as every video before it is done.
 pub fn sync_all_parallel<Reference>(
     plan: &Plan,
     dry_run: bool,
@@ -304,46 +308,27 @@ pub fn sync_all_parallel<Reference>(
     open_reference: impl Fn(&Path) -> anyhow::Result<Reference> + Sync,
     synchronize: impl Fn(&Path, &Reference, &Path, &[u8]) -> anyhow::Result<Correction> + Sync,
 ) -> Vec<(PathBuf, Outcome)> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let next = AtomicUsize::new(0);
-    let buffer_logs = jobs > 1 && plan.pairs.len() > 1 && indicatif::ProgressDrawTarget::stderr().is_hidden();
-    let mut groups = std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for _ in 0..jobs.max(1).min(plan.pairs.len()) {
-            let next = &next;
-            let open_reference = &open_reference;
-            let synchronize = &synchronize;
-            handles.push(scope.spawn(move || {
-                let mut groups = Vec::new();
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(pair) = plan.pairs.get(index) else { break };
-                    let work = || sync_pair(pair, dry_run, open_reference, synchronize);
-                    let (outcomes, messages) = if buffer_logs {
-                        crate::buffer_diagnostics(work)
-                    } else {
-                        (work(), Vec::new())
-                    };
-                    groups.push((index, outcomes, messages));
-                }
-                groups
-            }));
-        }
-        handles
-            .into_iter()
-            .flat_map(|handle| handle.join().unwrap())
-            .collect::<Vec<_>>()
-    });
-    groups.sort_by_key(|(index, _, _)| *index);
-    groups
-        .into_iter()
-        .flat_map(|(_, outcomes, messages)| {
-            if !messages.is_empty() {
-                let _ = io::stderr().lock().write_all(&messages);
+    let is_parallel = jobs.min(plan.pairs.len()) > 1;
+    let log = OrderedLog::new(is_parallel.then_some(plan.pairs.len()));
+    let mut outcomes = Vec::new();
+    run_ordered(
+        plan.pairs.len(),
+        jobs,
+        |index| {
+            let work = || sync_pair(&plan.pairs[index], dry_run, &open_reference, &synchronize);
+            if is_parallel {
+                buffer_diagnostics(work)
+            } else {
+                (work(), Vec::new())
             }
-            outcomes
-        })
-        .collect()
+        },
+        |_, (found, messages)| {
+            log.write(&messages);
+            log.item_done();
+            outcomes.extend(found);
+        },
+    );
+    outcomes
 }
 
 /// Whether moving the cues from `before` to `after` would change no start or end time by more than

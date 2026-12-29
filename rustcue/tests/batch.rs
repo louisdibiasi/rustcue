@@ -297,3 +297,114 @@ fn confidence_refusal_and_override_reuse_single_file_checks() {
     assert_eq!(allowed["files"][0]["warnings"], refused["files"][0]["warnings"]);
     assert!(root.join("out/a.srt").exists());
 }
+
+#[test]
+fn help_and_usage_show_how_to_start_a_batch() {
+    let scratch = fixture();
+    for args in [&["--help"][..], &["-h"], &[]] {
+        let text = String::from_utf8(cli(scratch.path(), args).stdout).unwrap();
+        for flag in ["--out-dir", "--batch", "--single", "--manifest"] {
+            assert!(text.contains(flag), "{args:?} does not mention {flag}: {text}");
+        }
+    }
+}
+
+#[test]
+fn plan_errors_are_reported_once() {
+    let scratch = fixture();
+    let args = ["ref.srt", "--out-dir", "absent", "a.srt", "--batch"];
+    let message = "output directory 'absent' must already exist";
+    let plain = cli(scratch.path(), &args);
+    let log = String::from_utf8(plain.stderr).unwrap();
+    assert_eq!(log.matches(message).count(), 1, "{log}");
+    let json = result(&cli(scratch.path(), &[&args[..], &["--json"]].concat()), 2);
+    assert_eq!(json["error"], format!("invalid batch plan: {message}"));
+}
+
+#[test]
+fn distinct_names_that_only_match_after_full_uppercasing_are_not_duplicates() {
+    let scratch = fixture();
+    let root = scratch.path();
+    let names = ["stra\u{df}e.srt", "strasse.srt", "\u{131}.srt", "i.srt"];
+    for name in names {
+        fs::write(root.join(name), INPUT).unwrap();
+    }
+    let args = [&["ref.srt", "--out-dir", "out", "--json"], &names[..]].concat();
+    assert_eq!(result(&cli(root, &args), 0)["summary"]["written"], 4);
+    assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 4);
+}
+
+#[cfg(windows)]
+#[test]
+fn names_that_differ_only_in_case_are_still_duplicates() {
+    let scratch = fixture();
+    let root = scratch.path();
+    fs::create_dir(root.join("other")).unwrap();
+    fs::write(root.join("\u{e4}.srt"), INPUT).unwrap();
+    fs::write(root.join("other/\u{c4}.SRT"), INPUT).unwrap();
+    let args = [
+        "ref.srt",
+        "--out-dir",
+        "out",
+        "\u{e4}.srt",
+        "other/\u{c4}.SRT",
+        "--json",
+    ];
+    result(&cli(root, &args), 2);
+    assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn wildcards_in_the_last_component_are_expanded_in_name_order() {
+    let scratch = fixture();
+    let root = scratch.path();
+    fs::create_dir(root.join("in")).unwrap();
+    for name in ["e10.srt", "E02.SRT", "e01.srt", "notes.txt"] {
+        fs::write(root.join("in").join(name), INPUT).unwrap();
+    }
+    fs::create_dir(root.join("in/folder.srt")).unwrap();
+    let inputs = |value: &Value| -> Vec<String> {
+        let files = value["files"].as_array().unwrap();
+        files
+            .iter()
+            .map(|file| file["input_path"].as_str().unwrap().replace('\\', "/"))
+            .collect()
+    };
+    let all = ["ref.srt", "--out-dir", "out", "in/*.srt", "--json", "--dry-run"];
+    let mut found = inputs(&result(&cli(root, &all), 0));
+    found.iter_mut().for_each(|name| name.make_ascii_lowercase());
+    assert_eq!(found, ["in/e01.srt", "in/e02.srt", "in/e10.srt"]);
+    let one = ["ref.srt", "--out-dir", "out", "in/e?0.srt", "--batch", "--json"];
+    assert_eq!(inputs(&result(&cli(root, &one), 0)), ["in/e10.srt"]);
+
+    let none = ["ref.srt", "--out-dir", "out", "in/x*.srt", "--json"];
+    let error = result(&cli(root, &none), 2);
+    assert!(
+        error["error"].as_str().unwrap().contains("no files match 'in/x*.srt'"),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn new_outputs_follow_the_umask_and_replaced_outputs_keep_their_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = fixture();
+    let root = scratch.path();
+    let mode = |path: &str| fs::metadata(root.join(path)).unwrap().permissions().mode() & 0o777;
+    // A plain new file shows what the umask of this process allows.
+    fs::write(root.join("plain"), "").unwrap();
+    let expected = mode("plain");
+    assert!(cli(root, &["ref.srt", "a.srt", "single.srt"]).status.success());
+    assert!(
+        cli(root, &["ref.srt", "--batch", "--out-dir", "out", "a.srt"])
+            .status
+            .success()
+    );
+    assert_eq!((mode("single.srt"), mode("out/a.srt")), (expected, expected));
+
+    fs::set_permissions(root.join("single.srt"), fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(cli(root, &["ref.srt", "a.srt", "single.srt"]).status.success());
+    assert_eq!(mode("single.srt"), 0o600);
+}

@@ -30,9 +30,6 @@ def check_legacy(before, after, root):
         (root / f"{name}.srt").write_bytes((fixtures / f"{name}.srt").read_bytes())
     ref, shifted = "reference.srt", "offset.srt"
     cases = [
-        ("no arguments", []),
-        ("long help", ["--help"]),
-        ("short help", ["-h"]),
         ("plain", [ref, shifted, "out.srt"]),
         ("plain dry run", [ref, shifted, "out.srt", "--dry-run"]),
         ("plain refusal", [ref, shifted, "out.srt", "--max-offset", "0"]),
@@ -88,6 +85,11 @@ def check_legacy(before, after, root):
             ))
         for field, left, right in zip(("exit", "stdout", "stderr", "output files"), *observed):
             assert left == right, (label, field, left, right)
+    # Help differs from 0.5.2 on purpose: it now describes batch mode.
+    for args in ([], ["--help"], ["-h"]):
+        old, new = (run(executable, root, args, env) for executable in (before, after))
+        assert (old.returncode, old.stderr) == (new.returncode, new.stderr), args
+        assert b"--out-dir" in new.stdout, args
     print(f"{len(cases)} legacy invocations matched exit, stdout, stderr and destination bytes")
 
 

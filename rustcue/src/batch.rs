@@ -1,24 +1,27 @@
-//! Plan destinations before processing and reuse one prepared reference within each group.
+//! Plan destinations before processing, then run every job from one queue. Jobs with the same
+//! reference share one prepared copy of it.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use anyhow::{Context, anyhow, ensure};
+use rustcue::{OrderedLog, buffer_diagnostics, run_ordered};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::arguments::Arguments;
 use crate::output::{LowConfidence, NewOutputFailure, Payload, error_code, json_error};
-use crate::single_file::{finish_file, load_input, prepare_timed_reference, sync_file};
+use crate::single_file::{PreparedReference, finish_file, load_input, prepare_timed_reference, sync_file};
 
 #[derive(Debug, thiserror::Error)]
-#[error("invalid batch plan: {0:#}")]
-pub struct InvalidPlan(#[from] anyhow::Error);
+#[error("invalid batch plan")]
+pub struct InvalidPlan(#[source] anyhow::Error);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,11 +127,41 @@ fn parent_of(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-fn path_key(path: &Path) -> OsString {
-    if cfg!(any(windows, target_os = "macos")) {
-        path.to_string_lossy().to_uppercase().into()
-    } else {
-        path.as_os_str().to_owned()
+/// Equal for two paths that the usual filesystems of this system treat as the same name. Missing
+/// an alias is safe, because publishing an output never replaces a file.
+#[cfg(windows)]
+fn path_key(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut key = Vec::new();
+    for unit in char::decode_utf16(path.as_os_str().encode_wide()) {
+        match unit {
+            Ok(character) => key.extend_from_slice(simple_uppercase(character).encode_utf16(&mut [0; 2])),
+            Err(unpaired) => key.push(unpaired.unpaired_surrogate()),
+        }
+    }
+    key
+}
+
+#[cfg(target_os = "macos")]
+fn path_key(path: &Path) -> std::ffi::OsString {
+    match path.to_str() {
+        Some(text) => text.chars().map(simple_uppercase).collect::<String>().into(),
+        None => path.as_os_str().to_owned(),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn path_key(path: &Path) -> std::ffi::OsString {
+    path.as_os_str().to_owned()
+}
+
+/// Filesystems compare names one character at a time, so `\u{df}` is not `SS` and a dotless `\u{131}` is not `I`.
+#[cfg(any(windows, target_os = "macos"))]
+fn simple_uppercase(character: char) -> char {
+    let mut upper = character.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(upper), None) if upper.to_lowercase().eq([character]) => upper,
+        _ => character,
     }
 }
 
@@ -173,7 +206,7 @@ fn preflight(pairs: Vec<FilePair>) -> Result<Vec<PlannedFile>, InvalidPlan> {
     let mut existing = Vec::new();
     let mut plan = Vec::with_capacity(pairs.len());
     for (index, pair) in pairs.into_iter().enumerate() {
-        let name = output_name(&pair.output)?;
+        let name = output_name(&pair.output).map_err(InvalidPlan)?;
         let parent_path = parent_of(&pair.output);
         let parent = parents
             .entry(parent_path.to_owned())
@@ -278,7 +311,23 @@ enum ReferenceKey<Identity> {
     Path(PathBuf),
 }
 
+/// Memory grows with the workers: each one holds the score curves of one subtitle.
+const MAX_SUBTITLE_WORKERS: usize = 8;
+
 fn run(plan: Vec<PlannedFile>, args: &Arguments) -> (i32, Option<Payload>) {
+    // Media references already keep FFmpeg subprocesses busy, so those batches stay serial.
+    let subtitles_only = plan.iter().all(|job| rustcue::is_subtitle_path(&job.pair.reference));
+    let workers = if subtitles_only {
+        (crate::available_threads() / 2).min(MAX_SUBTITLE_WORKERS)
+    } else {
+        1
+    };
+    let results = run_jobs(&plan, args, workers.min(plan.len()));
+    summarize(results, args)
+}
+
+/// The jobs that share a reference, as indexes into the plan.
+fn group_by_reference(plan: &[PlannedFile]) -> Vec<Vec<usize>> {
     // Different extensions can select different parsers even for the same file identity.
     let mut indices = HashMap::new();
     let mut keys = HashMap::new();
@@ -300,59 +349,129 @@ fn run(plan: Vec<PlannedFile>, args: &Arguments) -> (i32, Option<Payload>) {
         });
         groups[group_index].push(index);
     }
-
-    let mut results = vec![Value::Null; plan.len()];
-    // Group workers are bounded and process only subtitle references. Media already
-    // uses subprocesses and interactive progress writes directly to the terminal.
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
-    let can_parallel = workers > 1
-        && groups.len() > 1
-        && indicatif::ProgressDrawTarget::stderr().is_hidden()
-        && plan.iter().all(|job| rustcue::is_subtitle_path(&job.pair.reference));
-    if can_parallel {
-        for chunk in groups.chunks(workers) {
-            std::thread::scope(|scope| {
-                let mut handles = Vec::new();
-                for group in chunk {
-                    let plan = &plan;
-                    handles.push(scope.spawn(move || rustcue::buffer_diagnostics(|| run_group(group, plan, args))));
-                }
-                for handle in handles {
-                    let (files, messages) = handle.join().expect("batch worker panicked");
-                    let _ = io::stderr().lock().write_all(&messages);
-                    for (index, file) in files {
-                        results[index] = file;
-                    }
-                }
-            });
-        }
-    } else {
-        for group in &groups {
-            for (index, file) in run_group(group, &plan, args) {
-                results[index] = file;
-            }
-        }
-    }
-    summarize(results, args)
+    groups
 }
 
-fn run_group(group: &[usize], plan: &[PlannedFile], args: &Arguments) -> Vec<(usize, Value)> {
-    let mut results = Vec::with_capacity(group.len());
-    let mut prepared = None;
-    for &index in group {
-        let job = &plan[index];
-        let start = Instant::now();
-        let result = catch_job(|| {
-            let output = job.destination.as_ref().map_err(|error| anyhow!("{error:#}"))?;
-            let pair = &job.pair;
-            let input = load_input(&pair.input, &pair.output, args)?;
+/// A reference that the first job to need it prepares for its whole group.
+#[derive(Default)]
+struct SharedReference {
+    prepared: OnceLock<anyhow::Result<PreparedReference>>,
+    /// What preparing it logged. Written with the first job of the plan that uses the reference,
+    /// whichever job prepared it.
+    log: OnceLock<Vec<u8>>,
+}
+
+struct FinishedJob {
+    file: Value,
+    used_reference: bool,
+    /// The log up to the point where the job needs the reference, and the log after it.
+    logs: [Vec<u8>; 2],
+}
+
+/// Results in plan order. Results and logs do not depend on the number of workers.
+fn run_jobs(plan: &[PlannedFile], args: &Arguments, workers: usize) -> Vec<Value> {
+    let queue: Vec<(usize, usize, bool)> = group_by_reference(plan)
+        .iter()
+        .enumerate()
+        .flat_map(|(group, jobs)| {
+            let last = jobs.len() - 1;
+            jobs.iter()
+                .enumerate()
+                .map(move |(position, &job)| (group, job, position == last))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let group_count = queue.last().map_or(0, |(group, ..)| group + 1);
+    let references: Vec<_> = (0..group_count)
+        .map(|_| Mutex::new(Some(Arc::new(SharedReference::default()))))
+        .collect();
+    let reference_of = |group: usize| {
+        let slot = references[group].lock().expect("no panic while holding the lock");
+        slot.clone().expect("dropped after the last job of its group")
+    };
+
+    let buffered = workers > 1;
+    let log = OrderedLog::new(buffered.then_some(queue.len()));
+    let mut results = vec![Value::Null; plan.len()];
+    let mut group_in_use = None;
+    run_ordered(
+        queue.len(),
+        workers,
+        |position| {
+            let (group, index, _) = queue[position];
+            run_job(
+                index,
+                &plan[index].pair,
+                &plan[index].destination,
+                &reference_of(group),
+                args,
+                buffered,
+            )
+        },
+        |position,
+         FinishedJob {
+             mut file,
+             used_reference,
+             logs,
+         }| {
+            let (group, index, is_last) = queue[position];
+            let reference = reference_of(group);
+            log.write(&logs[0]);
+            if used_reference && group_in_use != Some(group) {
+                group_in_use = Some(group);
+                log.write(reference.log.get().map_or(&[], Vec::as_slice));
+            }
+            log.write(&logs[1]);
+            log.item_done();
+            if file["reference"].is_null()
+                && group_in_use == Some(group)
+                && let Some(Ok(prepared)) = reference.prepared.get()
+            {
+                file["reference"] = prepared.description.as_str().into();
+                file["warnings"] = json!(prepared.warnings_for(&plan[index].pair.reference));
+            }
+            results[index] = file;
+            if is_last {
+                references[group]
+                    .lock()
+                    .expect("no panic while holding the lock")
+                    .take();
+            }
+        },
+    );
+    results
+}
+
+fn run_job(
+    index: usize,
+    pair: &FilePair,
+    destination: &anyhow::Result<PathBuf>,
+    shared: &SharedReference,
+    args: &Arguments,
+    buffered: bool,
+) -> FinishedJob {
+    let start = Instant::now();
+    let (input, before) = capture(buffered, || {
+        catch_job(|| {
+            let output = destination.as_ref().map_err(|error| anyhow!("{error:#}"))?;
+            Ok((output, load_input(&pair.input, &pair.output, args)?))
+        })
+    });
+    let used_reference = input.is_ok();
+    let (result, after) = capture(buffered, || {
+        let (output, input) = input?;
+        catch_job(|| {
             let mut timings = Default::default();
-            let reference = prepared.get_or_insert_with(|| {
-                catch_job(|| {
-                    let (reference, measured) = prepare_timed_reference(&pair.reference, args);
-                    timings = measured;
-                    reference
-                })
+            let reference = shared.prepared.get_or_init(|| {
+                let (reference, messages) = capture(buffered, || {
+                    catch_job(|| {
+                        let (reference, measured) = prepare_timed_reference(&pair.reference, args);
+                        timings = measured;
+                        reference
+                    })
+                });
+                let _ = shared.log.set(messages);
+                reference
             });
             let reference = reference.as_ref().map_err(|error| {
                 if error_code(error) == 4 {
@@ -363,17 +482,21 @@ fn run_group(group: &[usize], plan: &[PlannedFile], args: &Arguments) -> Vec<(us
             })?;
             finish_file(&pair.reference, reference, input, Some(output), args, timings, start)
                 .map(|result| result.expect("batch job has a result"))
-        });
-        let mut file = file_result(index, &job.pair, result, args);
-        if file["reference"].is_null()
-            && let Some(Ok(reference)) = &prepared
-        {
-            file["reference"] = reference.description.as_str().into();
-            file["warnings"] = json!(reference.warnings_for(&job.pair.reference));
-        }
-        results.push((index, file));
+        })
+    });
+    FinishedJob {
+        file: file_result(index, pair, result, args),
+        used_reference,
+        logs: [before, after],
     }
-    results
+}
+
+fn capture<T>(buffered: bool, work: impl FnOnce() -> T) -> (T, Vec<u8>) {
+    if buffered {
+        buffer_diagnostics(work)
+    } else {
+        (work(), Vec::new())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -456,4 +579,92 @@ fn summarize(files: Vec<Value>, args: &Arguments) -> (i32, Option<Payload>) {
         "files": files,
     })));
     (code, result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two groups whose jobs alternate, with inputs that fail before and after the reference is
+    /// needed. Logs and results must not show how many workers ran them.
+    #[test]
+    fn worker_count_changes_neither_results_nor_logs() {
+        let reference = include_str!("../../test_data/rename-baseline/reference.srt");
+        let shifted = include_str!("../../test_data/rename-baseline/offset.srt");
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        fs::create_dir(root.join("out")).unwrap();
+        for (name, contents) in [
+            ("one.srt", reference),
+            ("two.srt", reference),
+            ("broken.srt", "not a subtitle"),
+            ("in.srt", shifted),
+            ("empty.srt", "1\n00:00:01,000 --> 00:00:01,000\nA\n"),
+            ("out/taken.srt", "keep"),
+        ] {
+            fs::write(root.join(name), contents).unwrap();
+        }
+        fs::write(
+            root.join("latin.srt"),
+            shifted
+                .replace('e', "\u{e9}")
+                .chars()
+                .map(|c| c as u8)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let jobs: Vec<_> = [
+            ("one.srt", "missing.srt", "0"),
+            ("two.srt", "in.srt", "taken"),
+            ("one.srt", "latin.srt", "2"),
+            ("broken.srt", "in.srt", "3"),
+            ("two.srt", "empty.srt", "4"),
+            ("one.srt", "missing.srt", "5"),
+            ("two.srt", "in.srt", "6"),
+            ("one.srt", "in.srt", "7"),
+            ("broken.srt", "latin.srt", "8"),
+            ("one.srt", "empty.srt", "9"),
+        ]
+        .into_iter()
+        .map(|(reference, input, output)| {
+            (
+                root.join(reference),
+                root.join(input),
+                root.join(format!("out/{output}.srt")),
+            )
+        })
+        .collect();
+        let argv = ["rustcue", "a", "b", "c", "--json"].map(Into::into).to_vec();
+        let (_, args) = crate::arguments::parse_args(argv).unwrap();
+        let run = |workers| {
+            let pairs = jobs.iter().map(|(reference, input, output)| FilePair {
+                reference: reference.clone(),
+                input: input.clone(),
+                output: output.clone(),
+            });
+            let plan = preflight(pairs.collect()).unwrap();
+            let (files, log) = buffer_diagnostics(|| run_jobs(&plan, &args, workers));
+            let written: Vec<_> = jobs.iter().map(|(_, _, output)| fs::read(output).ok()).collect();
+            for (index, (_, _, output)) in jobs.iter().enumerate() {
+                if index != 1 && output.exists() {
+                    fs::remove_file(output).unwrap();
+                }
+            }
+            (files, String::from_utf8(log).unwrap(), written)
+        };
+        let serial = run(1);
+        assert_eq!(
+            serial.0.iter().filter(|file| file["status"] == "written").count(),
+            3,
+            "{:#?}",
+            serial.0
+        );
+        // A failure after an earlier job of the group used the reference still names it.
+        assert_eq!(serial.0[0]["reference"], Value::Null);
+        assert_eq!(serial.0[5]["reference"], "subtitle file");
+        assert_eq!(serial.1.matches("reference: subtitle file").count(), 2, "{}", serial.1);
+        for _ in 0..5 {
+            assert_eq!(run(8), serial);
+        }
+    }
 }

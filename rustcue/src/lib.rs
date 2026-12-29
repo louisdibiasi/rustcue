@@ -15,6 +15,7 @@ use errors::*;
 pub mod errors;
 pub mod folder;
 pub mod line_filter;
+mod ordered;
 mod speech_detection;
 mod srt_repair;
 mod subtitle;
@@ -26,6 +27,9 @@ mod windows_replace;
 use subparse::timetypes::*;
 use subparse::{SubtitleFormat, get_subtitle_format_err, parse_bytes};
 
+pub use ordered::log_stderr;
+#[doc(hidden)]
+pub use ordered::{OrderedLog, buffer_diagnostics, run_ordered};
 pub use subtitle::{MAX_FPS, MIN_FPS, SubtitleDiagnostic};
 
 pub const PKG_VERSION: Option<&'static str> = option_env!("CARGO_PKG_VERSION");
@@ -70,7 +74,8 @@ impl ProgressInfo {
             log_stderr(format_args!("{init_msg}"));
         }
         let target = ProgressDrawTarget::stderr();
-        if target.is_hidden() {
+        // A buffered job runs next to others, so it must not draw on the shared terminal.
+        if target.is_hidden() || ordered::is_buffering_diagnostics() {
             return;
         }
         let style = ProgressStyle::with_template("{pos} / {len} [{wide_bar}] {percent}% {per_sec} {eta}")
@@ -195,7 +200,16 @@ fn stage_output(path: &Path, d: Vec<u8>, replace: bool) -> std::result::Result<(
             .and_then(|staged| staged.install(&output, true))
             .map_err(write_error);
     }
-    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(write_error)?;
+    #[cfg_attr(not(unix), expect(unused_mut))]
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    if existing.is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        // The umask reduces this, as for any new file. A replacement stays private until it
+        // has the permissions of the file it replaces.
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let mut file = builder.tempfile_in(parent).map_err(write_error)?;
     file.write_all(&d).map_err(write_error)?;
     if let Some(permissions) = existing {
         file.as_file().set_permissions(permissions).map_err(write_error)?;
@@ -827,31 +841,6 @@ impl<'a> FpsReference<'a> {
             }
         }
         selected
-    }
-}
-
-thread_local! {
-    static DIAGNOSTICS: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Collect one worker's log messages so its caller can write them in plan order.
-#[doc(hidden)]
-pub fn buffer_diagnostics<T>(work: impl FnOnce() -> T) -> (T, Vec<u8>) {
-    DIAGNOSTICS.with_borrow_mut(|buffer| *buffer = Some(Vec::new()));
-    let result = work();
-    let messages = DIAGNOSTICS.with_borrow_mut(|buffer| buffer.take().unwrap());
-    (result, messages)
-}
-
-/// Write diagnostics without changing the operation's outcome if stderr is closed.
-pub fn log_stderr(message: std::fmt::Arguments<'_>) {
-    let captured = DIAGNOSTICS.with_borrow_mut(|buffer| {
-        let Some(bytes) = buffer else { return false };
-        let _ = writeln!(bytes, "{message}");
-        true
-    });
-    if !captured {
-        let _ = writeln!(std::io::stderr().lock(), "{message}");
     }
 }
 
