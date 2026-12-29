@@ -54,6 +54,44 @@ fn denormalize_split_penalty(ref_list_len: usize, in_list_len: usize, split_pena
 
 pub type Score = f64;
 
+/// The supplied timeline exceeds the fixed-point aligner's supported range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnsupportedTimeRange;
+
+impl std::fmt::Display for UnsupportedTimeRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("unsupported alignment time range")
+    }
+}
+impl std::error::Error for UnsupportedTimeRange {}
+
+fn validate_alignment_times(reference: &[TimeSpan], list: &[TimeSpan]) -> Result<(), UnsupportedTimeRange> {
+    let bounds = |spans: &[TimeSpan]| -> Option<(i128, i128)> {
+        Some((
+            spans.iter().map(|s| i128::from(s.start().as_i64())).min()?,
+            spans.iter().map(|s| i128::from(s.end().as_i64())).max()?,
+        ))
+    };
+    for spans in [reference, list] {
+        if spans
+            .iter()
+            .any(|s| i128::from(s.end().as_i64()) - i128::from(s.start().as_i64()) > (1_i128 << 32))
+        {
+            return Err(UnsupportedTimeRange);
+        }
+        if bounds(spans).is_some_and(|(start, end)| end - start >= i128::from(i64::MAX)) {
+            return Err(UnsupportedTimeRange);
+        }
+    }
+    if let (Some((rs, re)), Some((ls, le))) = (bounds(reference), bounds(list)) {
+        let (low, high) = (rs - le, re - ls);
+        if low <= i128::from(i64::MIN) || high >= i128::from(i64::MAX) || high - low > i128::from(i64::MAX) {
+            return Err(UnsupportedTimeRange);
+        }
+    }
+    Ok(())
+}
+
 /// This score is 1 for equally length spans and lower the more the spans are unequal in length (use this scoring if you're not sure what to take).
 pub fn standard_scoring(a: TimeDelta, b: TimeDelta) -> Score {
     let min: f64 = min(a, b).as_f64();
@@ -75,19 +113,32 @@ pub fn overlap_scoring(a: TimeDelta, b: TimeDelta) -> Score {
 /// This function takes usually less than 300ms on 2h30min subtitle data.
 ///
 /// Use `standard_scoring` as score function if no fine tuning is required.
+/// Panics on unsupported time ranges; use [`try_align_nosplit`] to handle them.
 pub fn align_nosplit(
     reference: &[TimeSpan],
     list: &[TimeSpan],
     score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
-    mut progress_handler: impl ProgressHandler,
+    progress_handler: impl ProgressHandler,
 ) -> (TimeDelta, Score) {
+    try_align_nosplit(reference, list, score_fn, progress_handler).expect("unsupported alignment time range")
+}
+
+/// Like [`align_nosplit`], but returns an error for unsupported time ranges.
+pub fn try_align_nosplit(
+    reference: &[TimeSpan],
+    list: &[TimeSpan],
+    score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
+    mut progress_handler: impl ProgressHandler,
+) -> Result<(TimeDelta, Score), UnsupportedTimeRange> {
+    validate_alignment_times(reference, list)?;
     progress_handler.init(1);
 
     let (ref_nonoverlapping, _) = prepare_time_spans(reference);
     let (list_nonoverlapping, _) = prepare_time_spans(list);
+    validate_alignment_times(&ref_nonoverlapping, &list_nonoverlapping)?;
 
     if list_nonoverlapping.is_empty() || ref_nonoverlapping.is_empty() {
-        return (TimeDelta::zero(), 0.);
+        return Ok((TimeDelta::zero(), 0.));
     }
 
     // get deltas for non-overlapping timespans
@@ -95,7 +146,7 @@ pub fn align_nosplit(
     progress_handler.inc();
     progress_handler.finish();
 
-    (delta, score.score_as_f64())
+    Ok((delta, score.score_as_f64()))
 }
 
 /// Like `align_nosplit`, reusing an already prepared (sorted, non-overlapping, non-zero) reference slice.
@@ -104,7 +155,9 @@ pub fn align_nosplit_prepared(
     list: &[TimeSpan],
     score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
 ) -> (TimeDelta, Score) {
+    validate_alignment_times(ref_prepared, list).expect("unsupported alignment time range");
     let (list_nonoverlapping, _) = prepare_time_spans(list);
+    validate_alignment_times(ref_prepared, &list_nonoverlapping).expect("unsupported alignment time range");
     if list_nonoverlapping.is_empty() || ref_prepared.is_empty() {
         return (TimeDelta::zero(), 0.);
     }
@@ -144,8 +197,10 @@ pub fn align(
     score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
     progress_handler: impl ProgressHandler,
 ) -> (Vec<TimeDelta>, f64) {
+    validate_alignment_times(reference, list).expect("unsupported alignment time range");
     let (list_nonoverlapping, list_indices) = prepare_time_spans(list);
     let (ref_nonoverlapping, _) = prepare_time_spans(reference);
+    validate_alignment_times(&ref_nonoverlapping, &list_nonoverlapping).expect("unsupported alignment time range");
 
     if list_nonoverlapping.is_empty() || ref_nonoverlapping.is_empty() {
         return (vec![TimeDelta::zero(); list.len()], 0.);
@@ -267,6 +322,44 @@ fn get_nosplit_rating_iter(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fallible_alignment_reports_unsupported_ranges() {
+        let long = TimeSpan::new(super::TimePoint::from(0), super::TimePoint::from(5_000_000_000));
+        assert_eq!(
+            try_align_nosplit(&[long], &[long], standard_scoring, NoProgressHandler),
+            Err(UnsupportedTimeRange)
+        );
+        let left = TimeSpan::new(
+            super::TimePoint::from(i64::MIN + 10),
+            super::TimePoint::from(i64::MIN + 11),
+        );
+        let right = TimeSpan::new(
+            super::TimePoint::from(i64::MAX - 11),
+            super::TimePoint::from(i64::MAX - 10),
+        );
+        assert_eq!(
+            try_align_nosplit(&[left], &[right], standard_scoring, NoProgressHandler),
+            Err(UnsupportedTimeRange)
+        );
+        let normal = TimeSpan::new(super::TimePoint::from(0), super::TimePoint::from(1000));
+        assert_eq!(
+            try_align_nosplit(&[normal], &[normal], standard_scoring, NoProgressHandler).unwrap(),
+            align_nosplit(&[normal], &[normal], standard_scoring, NoProgressHandler)
+        );
+    }
+    #[test]
+    #[should_panic(expected = "unsupported alignment time range")]
+    fn rejects_unrepresentable_long_span() {
+        let span = TimeSpan::new(super::TimePoint::from(0), super::TimePoint::from(5_000_000_000));
+        align_nosplit(&[span], &[span], standard_scoring, NoProgressHandler);
+    }
+
+    #[test]
+    #[should_panic(expected = "unsupported alignment time range")]
+    fn rejects_overflowing_offset_range() {
+        let span = TimeSpan::new(super::TimePoint::from(0), super::TimePoint::from(i64::MAX));
+        align_nosplit(&[span], &[span], standard_scoring, NoProgressHandler);
+    }
     use super::*;
     use crate::{TimePoint, prepare_time_spans};
     use rand::Rng;

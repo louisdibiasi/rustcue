@@ -397,6 +397,29 @@ fn move_to_backup(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
     move_to_backup_with_hook(path, original, |_| {})
 }
 
+#[cfg(windows)]
+fn move_noreplace(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileW(existing: *const u16, new: *const u16) -> i32;
+    }
+    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let destination: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
+    if unsafe { MoveFileW(source.as_ptr(), destination.as_ptr()) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn move_noreplace(source: &Path, destination: &Path) -> io::Result<()> {
+    let mut source = tempfile::TempPath::try_from_path(source)?;
+    source.disable_cleanup(true);
+    source.persist_noclobber(destination).map_err(|error| error.error)
+}
+
 fn move_to_backup_with_hook(path: &Path, original: &[u8], hook: impl Fn(&Path)) -> anyhow::Result<PathBuf> {
     let metadata = fs::symlink_metadata(path)?;
     anyhow::ensure!(metadata.is_file(), "subtitle is no longer a regular file");
@@ -405,8 +428,6 @@ fn move_to_backup_with_hook(path: &Path, original: &[u8], hook: impl Fn(&Path)) 
         read_file_to_bytes(path)? == original,
         "subtitle changed during synchronization"
     );
-    let mut source = tempfile::TempPath::try_from_path(path)?;
-    source.disable_cleanup(true);
     let backup = 'choose: {
         for number in 1_u64.. {
             let suffix = if number == 1 {
@@ -416,12 +437,11 @@ fn move_to_backup_with_hook(path: &Path, original: &[u8], hook: impl Fn(&Path)) 
             };
             let candidate = with_suffix(path, &suffix);
             hook(&candidate);
-            match source.persist_noclobber(&candidate) {
+            match move_noreplace(path, &candidate) {
                 Ok(()) => break 'choose candidate,
                 Err(error) => {
-                    source = error.path;
-                    if error.error.kind() != io::ErrorKind::AlreadyExists && candidate.symlink_metadata().is_err() {
-                        return Err(error.error.into());
+                    if error.kind() != io::ErrorKind::AlreadyExists && candidate.symlink_metadata().is_err() {
+                        return Err(error.into());
                     }
                 }
             }
@@ -469,11 +489,7 @@ fn install(replacement: NamedTempFile, path: &Path, backup: &Path) -> anyhow::Re
 /// Undoes the rename to the backup name after `error`. A file saved to `path` in the meantime stays,
 /// and then so does the backup.
 fn put_back(backup: &Path, path: &Path, error: anyhow::Error) -> anyhow::Error {
-    let restored = tempfile::TempPath::try_from_path(backup).and_then(|mut file| {
-        // By default the file would be deleted if it cannot be renamed.
-        file.disable_cleanup(true);
-        file.persist_noclobber(path).map_err(|error| error.error)
-    });
+    let restored = move_noreplace(backup, path);
     match restored {
         Ok(()) => error,
         Err(_) if path.symlink_metadata().is_ok() => error.context(format!(
@@ -522,6 +538,30 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[cfg(windows)]
+    #[test]
+    fn backup_move_preserves_hidden_attributes() {
+        use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetFileAttributesW(path: *const u16, attributes: u32) -> i32;
+        }
+        let scratch = Scratch::new();
+        let path = scratch.path("hidden.srt");
+        fs::write(&path, b"original").unwrap();
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        assert_ne!(unsafe { SetFileAttributesW(wide.as_ptr(), 2) }, 0);
+        let occupied = scratch.path("occupied.srt");
+        fs::write(&occupied, b"other").unwrap();
+        assert!(move_noreplace(&path, &occupied).is_err());
+        assert_ne!(fs::metadata(&path).unwrap().file_attributes() & 2, 0);
+        assert_eq!(fs::read(&occupied).unwrap(), b"other");
+        let backup = move_to_backup(&path, b"original").unwrap();
+        assert_ne!(fs::metadata(&backup).unwrap().file_attributes() & 2, 0);
+        let _ = put_back(&backup, &path, anyhow!("test restore"));
+        assert_ne!(fs::metadata(&path).unwrap().file_attributes() & 2, 0);
+    }
 
     type PlannedNames = (Vec<(String, Vec<String>)>, Vec<(String, String)>);
 

@@ -110,14 +110,16 @@ pub(super) fn leaves_gap_over_reference_speech(
 ) -> bool {
     const GAP_FLOOR_MS: i64 = 3000;
     let reference = prepare_spans(reference);
-    let mut ordered: Vec<_> = spans.iter().copied().zip(deltas.iter().copied()).collect();
-    ordered.sort_by_key(|&(span, _)| (span.start(), span.end()));
+    let corrected: Vec<_> = spans
+        .iter()
+        .copied()
+        .zip(deltas.iter().copied())
+        .map(|(span, delta)| span + delta)
+        .collect();
+    let ordered = prepare_spans(&corrected);
     ordered.windows(2).any(|pair| {
-        let (before, first_delta) = pair[0];
-        let (after, second_delta) = pair[1];
-        // The gap as it appears in the corrected file.
-        let gap_start = (before + first_delta).end();
-        let gap_end = (after + second_delta).start();
+        let gap_start = pair[0].end();
+        let gap_end = pair[1].start();
         if (gap_end - gap_start).as_i64() * interval < GAP_FLOOR_MS {
             return false;
         }
@@ -225,6 +227,18 @@ mod tests {
             jump_warnings(&input_starts, &offsets, &corrected_starts),
             ["timing changes at 00:01:05; check nearby cues"]
         );
+    }
+
+    #[test]
+    fn overlapping_corrected_cues_do_not_create_a_false_gap() {
+        let span = |a, b| AlgTimeSpan::new(AlgTimePoint::from(a), AlgTimePoint::from(b));
+        let input = [span(0, 10000), span(1000, 2000), span(7000, 8000)];
+        assert!(!leaves_gap_over_reference_speech(
+            &input,
+            &input,
+            &[AlgTimeDelta::zero(); 3],
+            1
+        ));
     }
 
     #[test]

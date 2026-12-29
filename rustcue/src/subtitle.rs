@@ -78,9 +78,16 @@ impl TextSubtitle {
             result => result?,
         };
         let ambiguous_srt = matches!(clock, Clock::Srt)
-            && parse_srt(&source.text)?
-                .iter()
-                .any(|cue| cue.text.is_some_and(|text| lines(text).any(is_srt_timing_line)));
+            && parse_srt(&source.text)?.iter().any(|cue| {
+                cue.text.is_some_and(|text| {
+                    let mut previous = "";
+                    lines(text).any(|line| {
+                        let ambiguous = previous.trim().parse::<i64>().is_ok() && is_srt_timing_line(line);
+                        previous = line;
+                        ambiguous
+                    })
+                })
+            });
         if ambiguous_srt {
             eprintln!("warning: SRT dialogue contains an ambiguous timing line; retiming is refused");
         }
@@ -173,7 +180,17 @@ impl TextSubtitle {
                     time = 0;
                 }
                 let mut replacement = String::new();
-                self.clock.render(&mut replacement, time);
+                let token = &self.source.text[edit.range.clone()];
+                if matches!(self.clock, Clock::Ass)
+                    && token
+                        .rsplit(['.', ':'])
+                        .next()
+                        .is_some_and(|fraction| fraction.len() == 3)
+                {
+                    Clock::render_ass_millis(&mut replacement, time);
+                } else {
+                    self.clock.render(&mut replacement, time);
+                }
                 replacements.push((edit.range, replacement));
             }
         }
@@ -190,6 +207,22 @@ enum Clock {
 }
 
 impl Clock {
+    fn render_ass_millis(output: &mut String, time: i64) {
+        use std::fmt::Write;
+        if time < 0 {
+            output.push('-');
+        }
+        let time = time.abs();
+        write!(
+            output,
+            "{}:{:02}:{:02}.{:03}",
+            time / 3_600_000,
+            time / 60_000 % 60,
+            time / 1000 % 60,
+            time % 1000
+        )
+        .unwrap();
+    }
     fn parse(self, token: &str) -> Result<i64> {
         if let Self::Frames(fps) = self {
             let frames: i64 = token.parse().context("invalid frame number")?;
@@ -505,6 +538,27 @@ fn parse_microdvd(source: &str, fps: f64) -> Result<Vec<Cue<'_>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ass_millisecond_tokens_keep_precision_when_retimed() {
+        let input =
+            "[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:01.001,0:00:01.002,Default,Hi\n";
+        let decoded = crate::text_decoding::decode(input.as_bytes(), None).unwrap();
+        let subtitle = TextSubtitle::parse(decoded, SubtitleFormat::SubStationAlpha, 25.0).unwrap();
+        let corrected = [TimeSpan::new(TimePoint::from_msecs(1002), TimePoint::from_msecs(1003))];
+        let output = String::from_utf8(subtitle.write(&corrected, false).unwrap()).unwrap();
+        assert!(output.contains("0:00:01.002,0:00:01.003"), "{output}");
+    }
+
+    #[test]
+    fn timestamp_shaped_dialogue_without_number_can_be_retimed() {
+        let input = "1\n00:00:01,000 --> 00:00:02,000\nA clock:\n00:01:00,000 --> 00:02:00,000\n";
+        let decoded = crate::text_decoding::decode(input.as_bytes(), None).unwrap();
+        let subtitle = TextSubtitle::parse(decoded, SubtitleFormat::SubRip, 25.0).unwrap();
+        let corrected = [TimeSpan::new(TimePoint::from_msecs(2000), TimePoint::from_msecs(3000))];
+        let output = String::from_utf8(subtitle.write(&corrected, false).unwrap()).unwrap();
+        assert!(output.contains("00:00:02,000 --> 00:00:03,000\nA clock:\n00:01:00,000 --> 00:02:00,000"));
+    }
 
     #[test]
     fn rejects_signed_subfields_and_out_of_range_timestamp_parts() {
