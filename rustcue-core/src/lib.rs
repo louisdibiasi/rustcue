@@ -36,14 +36,15 @@
 mod alass;
 #[cfg(test)]
 mod alignment_differential;
+mod pipeline;
 mod rating_type;
 mod segments;
 mod time_types;
 mod timespan_ops;
 
-use crate::alass::Aligner;
 pub use crate::alass::NoProgressHandler;
 pub use crate::alass::ProgressHandler;
+use crate::alass::{Aligner, SplitFit};
 use crate::rating_type::{Rating, RatingDelta, RatingExt};
 pub use crate::time_types::{TimeDelta, TimePoint, TimeSpan};
 use crate::timespan_ops::prepare_time_spans;
@@ -208,6 +209,46 @@ pub fn align(
     score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
     progress_handler: impl ProgressHandler,
 ) -> (Vec<TimeDelta>, f64) {
+    align_prepared(reference, list, split_penalty, |reference, list, split_penalty| {
+        SplitFit::new(reference, list, split_penalty, speed_optimization, score_fn).run(progress_handler)
+    })
+}
+
+/// Below this many cues the threads cost more than they save.
+const MIN_PIPELINE_CUES: usize = 150;
+
+/// More threads than this gave no further gain.
+const MAX_PIPELINE_THREADS: usize = 6;
+
+/// Same result as [`align`] on up to `threads` threads. Used by the `rustcue` program and not part of
+/// the stable API.
+#[doc(hidden)]
+pub fn align_with_threads(
+    reference: &[TimeSpan],
+    list: &[TimeSpan],
+    split_penalty: f64,
+    speed_optimization: Option<f64>,
+    score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy + Send + Sync,
+    progress_handler: impl ProgressHandler,
+    threads: usize,
+) -> (Vec<TimeDelta>, f64) {
+    align_prepared(reference, list, split_penalty, |reference, list, split_penalty| {
+        let fit = SplitFit::new(reference, list, split_penalty, speed_optimization, score_fn);
+        if threads < 2 || list.len() < MIN_PIPELINE_CUES {
+            fit.run(progress_handler)
+        } else {
+            pipeline::run(&fit, threads.min(MAX_PIPELINE_THREADS), progress_handler)
+        }
+    })
+}
+
+/// Runs `fit` on sorted, non-overlapping spans and maps its offsets back to `list`.
+fn align_prepared(
+    reference: &[TimeSpan],
+    list: &[TimeSpan],
+    split_penalty: f64,
+    fit: impl FnOnce(&[TimeSpan], &[TimeSpan], RatingDelta) -> (Vec<TimeDelta>, Rating),
+) -> (Vec<TimeDelta>, f64) {
     validate_alignment_times(reference, list).expect("unsupported alignment time range");
     let (list_nonoverlapping, list_indices) = prepare_time_spans(list);
     let (ref_nonoverlapping, _) = prepare_time_spans(reference);
@@ -220,14 +261,7 @@ pub fn align(
     let nosplit_bonus = denormalize_split_penalty(ref_nonoverlapping.len(), list_nonoverlapping.len(), split_penalty);
 
     // get deltas for non-overlapping timespans
-    let (deltas, score) = Aligner::align_with_splits(
-        &ref_nonoverlapping,
-        &list_nonoverlapping,
-        nosplit_bonus,
-        speed_optimization,
-        score_fn,
-        progress_handler,
-    );
+    let (deltas, score) = fit(&ref_nonoverlapping, &list_nonoverlapping, nosplit_bonus);
 
     // get deltas for overlapping timspan-list
     (

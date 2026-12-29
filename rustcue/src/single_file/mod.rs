@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use subparse::timetypes::*;
 use subparse::{SubtitleFileInterface, SubtitleFormat};
 
-use rustcue_core::{TimeDelta as AlgTimeDelta, TimeSpan as AlgTimeSpan, align, align_nosplit, standard_scoring};
+use rustcue_core::{
+    TimeDelta as AlgTimeDelta, TimeSpan as AlgTimeSpan, align_nosplit, align_with_threads, standard_scoring,
+};
 
 use rustcue::errors::{TopLevelErrorKind, subparse_error};
 use rustcue::{
@@ -360,13 +362,14 @@ pub fn synchronize(
             deltas
         }
     } else {
-        align(
+        align_with_threads(
             ref_aligner_timespans,
             input,
             args.split_penalty,
             args.speed_optimization,
             standard_scoring,
             ProgressInfo::new(1, Some(align_start_msg)),
+            args.align_threads,
         )
         .0
     };

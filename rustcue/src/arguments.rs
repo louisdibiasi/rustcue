@@ -125,6 +125,7 @@ pub enum Job {
     Manifest(PathBuf),
 }
 
+#[derive(Clone)]
 pub struct Arguments {
     pub interval: i64,
 
@@ -155,6 +156,19 @@ pub struct Arguments {
 
     /// Refuses alignments that move a cue further than this, in milliseconds.
     pub max_offset_ms: Option<i64>,
+
+    /// How many threads one alignment may use. Not an option; the result does not depend on it.
+    pub align_threads: usize,
+}
+
+impl Arguments {
+    /// The arguments for one of `workers` jobs that share the CPU.
+    pub fn shared_by(&self, workers: usize) -> Self {
+        Self {
+            align_threads: (self.align_threads / workers.max(1)).max(1),
+            ..self.clone()
+        }
+    }
 }
 
 fn command(out_dir: bool, new_mode: bool) -> Command {
@@ -521,6 +535,7 @@ pub fn parse_args(argv: Vec<OsString>) -> anyhow::Result<(Job, Arguments)> {
         recursive: matches.get_flag("recursive"),
         timings: matches.get_flag("timings"),
         max_offset_ms: max_offset_ms(&matches)?,
+        align_threads: crate::available_threads(),
     };
     Ok((job, args))
 }

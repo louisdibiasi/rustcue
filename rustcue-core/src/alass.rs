@@ -17,7 +17,8 @@
 
 use crate::rating_type::{Rating, RatingDelta, RatingDeltaDelta, RatingDeltaExt, RatingExt};
 use crate::segments::{
-    OffsetBuffer, RatingBuffer, RatingInfo, RatingSegment, SeparateDualBuffer, combined_maximum_of_dual_iterators,
+    CollectToVecPushIterator, OffsetBuffer, PushIterator, RatingBuffer, RatingInfo, RatingIterator, RatingSegment,
+    combined_maximum_of_dual_iterators,
 };
 use crate::time_types::{TimeDelta, TimePoint, TimeSpan};
 
@@ -69,6 +70,179 @@ impl SpanRatingScratch {
             touching,
             slopes: Vec::with_capacity(2 * reference.len()),
         }
+    }
+}
+
+/// Finds the best offset for every cue if a change of offset costs `split_penalty`. One row per cue:
+/// the best total rating of all cues so far, for every offset of this cue.
+pub struct SplitFit<'a, F> {
+    ref_spans: &'a [TimeSpan],
+    in_spans: &'a [TimeSpan],
+    split_penalty: RatingDelta,
+    speed_optimization: f64,
+    score_fn: F,
+    min_offset: TimeDelta,
+    max_offset: TimeDelta,
+}
+
+/// Buffers that one thread reuses for all its rows.
+pub struct RowScratch {
+    span_scratch: SpanRatingScratch,
+    single_span_buf: Vec<RatingSegment>,
+}
+
+impl RowScratch {
+    pub fn new<F>(fit: &SplitFit<'_, F>) -> Self {
+        Self {
+            span_scratch: SpanRatingScratch::new(fit.ref_spans),
+            single_span_buf: Vec::with_capacity(fit.ref_spans.len() * 4 + 1),
+        }
+    }
+}
+
+impl<'a, F: Fn(TimeDelta, TimeDelta) -> f64 + Copy> SplitFit<'a, F> {
+    pub fn new(
+        ref_spans: &'a [TimeSpan],
+        in_spans: &'a [TimeSpan],
+        split_penalty: RatingDelta,
+        speed_optimization: Option<f64>,
+        score_fn: F,
+    ) -> Self {
+        assert!(!in_spans.is_empty());
+        assert!(!ref_spans.is_empty());
+        let (min_offset, max_offset) = Aligner::get_offsets_bounds(ref_spans, in_spans);
+        Self {
+            ref_spans,
+            in_spans,
+            split_penalty,
+            speed_optimization: speed_optimization.unwrap_or(0.0),
+            score_fn,
+            min_offset: min_offset - TimeDelta::one(),
+            max_offset: max_offset + TimeDelta::one(),
+        }
+    }
+
+    pub fn rows(&self) -> usize {
+        self.in_spans.len()
+    }
+
+    fn fill_single_span_ratings(&self, row: usize, scratch: &mut RowScratch) {
+        Aligner::fill_single_span_ratings(
+            self.ref_spans,
+            self.in_spans[row],
+            self.score_fn,
+            self.min_offset,
+            self.max_offset,
+            &mut scratch.span_scratch,
+            &mut scratch.single_span_buf,
+        );
+    }
+
+    pub fn first_row(&self, scratch: &mut RowScratch) -> Vec<RatingSegment> {
+        self.fill_single_span_ratings(0, scratch);
+        scratch.single_span_buf.clone()
+    }
+
+    /// Computes a row from two iterators over the ratings of the previous row. Sends its ratings to
+    /// `ratings` from left to right and returns the best offset of the previous cue for every
+    /// offset of this one.
+    #[inline]
+    pub fn next_row<R: PushIterator<Item = RatingSegment>>(
+        &self,
+        row: usize,
+        previous: [impl Iterator<Item = RatingSegment>; 2],
+        scratch: &mut RowScratch,
+        ratings: R,
+    ) -> (R::Output, OffsetBuffer) {
+        let (last_incorrect_span, incorrect_span) = (self.in_spans[row - 1], self.in_spans[row]);
+        // Otherwise shift_simple/extend_to creates a zero-length segment.
+        assert!(last_incorrect_span.len() > TimeDelta::zero());
+        assert!(incorrect_span.len() > TimeDelta::zero());
+        let span_distance = incorrect_span.start - last_incorrect_span.end;
+        assert!(span_distance >= TimeDelta::zero());
+
+        self.fill_single_span_ratings(row, scratch);
+        let ratings_from = |iter| RatingIterator {
+            start: self.min_offset,
+            iter,
+        };
+        let [split, nosplit] = previous.map(ratings_from);
+
+        let best_split_offsets = split
+            .add_rating(-self.split_penalty)
+            .shift_simple(-span_distance)
+            .extend_to(self.max_offset)
+            .annotate_with_segment_start_points()
+            .annotate_with_offset_info(|offset| offset + span_distance)
+            .left_to_right_maximum()
+            .discard_start_times()
+            .simplify()
+            .discard_start_times();
+
+        let nosplit_offsets = nosplit
+            .annotate_with_segment_start_points()
+            .annotate_with_offset_info(|offset| offset)
+            .discard_start_times();
+
+        let single_span_ratings = RatingIterator {
+            start: self.min_offset,
+            iter: scratch.single_span_buf.iter().copied(),
+        };
+
+        let progress_factor = row as f64 / self.in_spans.len() as f64;
+        let epsilon = Rating::convert_from_f64(self.speed_optimization * 0.05 * (progress_factor * 0.8 + 0.2));
+
+        combined_maximum_of_dual_iterators(nosplit_offsets, best_split_offsets)
+            .discard_start_times()
+            .add_ratings_from(single_span_ratings)
+            .discard_start_times()
+            .save_separate(epsilon, ratings)
+    }
+
+    /// Follows the best offsets back from the maximum of the last row.
+    pub fn trace_back(
+        &self,
+        last_row: Vec<RatingSegment>,
+        offset_buffers: Vec<OffsetBuffer>,
+    ) -> (Vec<TimeDelta>, Rating) {
+        assert!(offset_buffers.len() == self.in_spans.len() - 1);
+        let last_row = RatingBuffer {
+            start: self.min_offset,
+            buffer: last_row,
+        };
+        let (total_rating, mut span_offset) = last_row.maximum();
+
+        let mut result_deltas = Vec::with_capacity(self.in_spans.len());
+        result_deltas.push(span_offset);
+        for offset_buffer in offset_buffers.into_iter().rev() {
+            span_offset = offset_buffer.get_offset_at(span_offset);
+            result_deltas.push(span_offset);
+        }
+        // the deltas were inserted back-to-front
+        result_deltas.reverse();
+        (result_deltas, total_rating)
+    }
+
+    /// Computes all rows on the calling thread.
+    pub fn run(&self, mut progress_handler: impl ProgressHandler) -> (Vec<TimeDelta>, Rating) {
+        progress_handler.init(self.rows() as i64);
+        let mut scratch = RowScratch::new(self);
+        let mut ratings = self.first_row(&mut scratch);
+        progress_handler.inc();
+
+        let mut spare = Vec::new();
+        let mut offset_buffers = Vec::with_capacity(self.rows() - 1);
+        for row in 1..self.rows() {
+            let previous = ratings.iter().copied();
+            let sink = CollectToVecPushIterator::reusing(spare);
+            let (next, offsets) = self.next_row(row, [previous.clone(), previous], &mut scratch, sink);
+            spare = std::mem::replace(&mut ratings, next);
+            offset_buffers.push(offsets);
+            progress_handler.inc();
+        }
+        let result = self.trace_back(ratings, offset_buffers);
+        progress_handler.finish();
+        result
     }
 }
 
@@ -363,141 +537,6 @@ impl Aligner {
         (maximum.1, maximum.0)
     }
 
-    pub fn align_with_splits(
-        ref_spans: &[TimeSpan],
-        in_spans: &[TimeSpan],
-        split_penalty: RatingDelta,
-        speed_optimization_opt: Option<f64>,
-        score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
-        mut progress_handler: impl ProgressHandler,
-    ) -> (Vec<TimeDelta>, Rating) {
-        // For each segment the full rating can only be 1. So the maximum rating
-        // without the split penalty is `min(list.len(), reference.len())`. So to get
-        // from the normalized rating `[0, 1]` to a unnormalized rating (where only
-        // values between `[0, max_rating]` are interesting) we multiply by
-        // `min(list.len(), reference.len())`.
-
-        assert!(!in_spans.is_empty());
-        assert!(!ref_spans.is_empty());
-
-        progress_handler.init(in_spans.len() as i64);
-
-        let speed_optimization = speed_optimization_opt.unwrap_or(0.0);
-
-        let (min_offset, max_offset) = Self::get_offsets_bounds(ref_spans, in_spans);
-        let (min_offset, max_offset) = (min_offset - TimeDelta::one(), max_offset + TimeDelta::one());
-
-        // these buffers save the offsets of a subtitle line dependent on the offset of the next line,
-        //  -> this allows to compute the final corrected line offsets
-        let mut offset_buffers: Vec<OffsetBuffer> = Vec::with_capacity(in_spans.len().saturating_sub(1));
-
-        // Reuse scratch buffers across all cues instead of allocating per iteration.
-        let mut span_scratch = SpanRatingScratch::new(ref_spans);
-        let mut single_span_buf: Vec<RatingSegment> = Vec::with_capacity(ref_spans.len() * 4 + 1);
-
-        Self::fill_single_span_ratings(
-            ref_spans,
-            in_spans[0],
-            score_fn,
-            min_offset,
-            max_offset,
-            &mut span_scratch,
-            &mut single_span_buf,
-        );
-        let mut cumulative_rating_buffer = RatingBuffer {
-            start: min_offset,
-            buffer: std::mem::take(&mut single_span_buf),
-        };
-        single_span_buf.reserve(ref_spans.len() * 4 + 1);
-        let mut next_rating_buffer = Vec::new();
-
-        progress_handler.inc();
-
-        for (line_nr, (&last_incorrect_span, &incorrect_span)) in
-            in_spans.iter().zip(in_spans.iter().skip(1)).enumerate()
-        {
-            assert!(last_incorrect_span.len() > TimeDelta::zero()); // otherwise shift_simple/extend_to creates a zero-length segment
-            assert!(incorrect_span.len() > TimeDelta::zero()); // otherwise shift_simple/extend_to creates a zero-length segment
-
-            let span_distance = incorrect_span.start - last_incorrect_span.end;
-
-            assert!(span_distance >= TimeDelta::zero()); // otherwise shift_simple/extend_to creates a zero-length segment
-            assert!(cumulative_rating_buffer.first_end_point().unwrap() - min_offset > span_distance);
-
-            let best_split_offsets = cumulative_rating_buffer
-                .iter()
-                .add_rating(-split_penalty)
-                .shift_simple(-span_distance)
-                .extend_to(max_offset)
-                .annotate_with_segment_start_points()
-                .annotate_with_offset_info(|offset| offset + span_distance)
-                .left_to_right_maximum()
-                .discard_start_times()
-                .simplify()
-                .discard_start_times();
-
-            let nosplit_offsets = cumulative_rating_buffer
-                .iter()
-                .annotate_with_segment_start_points()
-                .annotate_with_offset_info(|offset| offset)
-                .discard_start_times();
-
-            Self::fill_single_span_ratings(
-                ref_spans,
-                incorrect_span,
-                score_fn,
-                min_offset,
-                max_offset,
-                &mut span_scratch,
-                &mut single_span_buf,
-            );
-            let single_span_ratings = crate::segments::RatingIterator {
-                start: min_offset,
-                iter: single_span_buf.iter().copied(),
-            };
-
-            let progress_factor = (line_nr + 1) as f64 / in_spans.len() as f64;
-            let epsilon = Rating::convert_from_f64(speed_optimization * 0.05 * (progress_factor * 0.8 + 0.2));
-
-            let combined_maximum_buffer: SeparateDualBuffer =
-                combined_maximum_of_dual_iterators(nosplit_offsets, best_split_offsets)
-                    .discard_start_times()
-                    .add_ratings_from(single_span_ratings)
-                    .discard_start_times()
-                    .save_separate(epsilon, next_rating_buffer);
-
-            next_rating_buffer =
-                std::mem::replace(&mut cumulative_rating_buffer, combined_maximum_buffer.rating_buffer).buffer;
-
-            offset_buffers.push(combined_maximum_buffer.offset_buffer);
-
-            progress_handler.inc();
-        }
-
-        // ------------------------------------------------------------------------------
-        // Extract the best offset for each incorrect span from offset buffers
-
-        assert!(offset_buffers.len() == in_spans.len() - 1);
-
-        let (total_rating, mut span_offset) = cumulative_rating_buffer.maximum();
-
-        let mut result_deltas = Vec::with_capacity(in_spans.len());
-        result_deltas.push(span_offset);
-
-        for offset_buffer in offset_buffers.into_iter().rev() {
-            span_offset = offset_buffer.get_offset_at(span_offset);
-
-            result_deltas.push(span_offset);
-        }
-
-        // the deltas were inserted back-to-front
-        result_deltas.reverse();
-
-        progress_handler.finish();
-
-        (result_deltas, total_rating)
-    }
-
     /// Writes the piecewise-linear rating curve for aligning `in_span` against sorted,
     /// non-overlapping `ref_spans` across `[min_offset, max_offset)` using a zero-allocation
     /// two-way merge of the reference edges shifted by each input endpoint.
@@ -666,14 +705,8 @@ mod tests {
     fn run_aligner() {
         for _ in 0..40 {
             let (ref_spans, in_spans) = (get_dummy_spans(), get_dummy_spans());
-            Aligner::align_with_splits(
-                &ref_spans,
-                &in_spans,
-                RatingDelta::convert_from_f64(0.001),
-                None,
-                crate::standard_scoring,
-                NoProgressHandler,
-            );
+            let split_penalty = RatingDelta::convert_from_f64(0.001);
+            SplitFit::new(&ref_spans, &in_spans, split_penalty, None, crate::standard_scoring).run(NoProgressHandler);
         }
     }
 
@@ -696,7 +729,7 @@ mod tests {
                     &mut span_scratch,
                     &mut single_span_buf,
                 );
-                let last: RatingFullSegment = crate::segments::RatingIterator {
+                let last: RatingFullSegment = RatingIterator {
                     start: min_offset,
                     iter: single_span_buf.into_iter(),
                 }

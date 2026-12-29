@@ -322,7 +322,8 @@ fn run(plan: Vec<PlannedFile>, args: &Arguments) -> (i32, Option<Payload>) {
     } else {
         1
     };
-    let results = run_jobs(&plan, args, workers.min(plan.len()));
+    let workers = workers.min(plan.len());
+    let results = run_jobs(&plan, &args.shared_by(workers), workers);
     summarize(results, args)
 }
 

@@ -1,5 +1,6 @@
 use crate::{
-    Aligner, NoProgressHandler, TimeDelta, TimeSpan, align, overlap_scoring, prepare_spans, prepare_time_spans,
+    Aligner, NoProgressHandler, ProgressHandler, SplitFit, TimeDelta, TimeSpan, align, align_with_threads,
+    overlap_scoring, pipeline, prepare_spans, prepare_time_spans,
 };
 use std::fmt::Write;
 
@@ -151,7 +152,7 @@ fn exact_alignment_matches_original() {
                 writeln!(transcript, "{i} bucket {} {rating}", offset.as_i64()).unwrap();
             }
             for (penalty, epsilon) in [(0, None), (1, Some(0.0)), (1 << 24, Some(1.0)), (1 << 30, Some(3.0))] {
-                let (offsets, rating) = Aligner::align_with_splits(&r, &s, penalty, epsilon, scorer, NoProgressHandler);
+                let (offsets, rating) = SplitFit::new(&r, &s, penalty, epsilon, scorer).run(NoProgressHandler);
                 writeln!(transcript, "{i} split {rating} {offsets:?}").unwrap();
             }
         }
@@ -167,4 +168,134 @@ fn exact_alignment_matches_original() {
     });
     // Recorded before changing either alignment kernel or span preparation.
     assert_eq!(fingerprint, 0x42e4_7b9b_8379_6d78);
+}
+
+fn timeline(state: &mut u64, cues: usize, gap: u64, duration: u64) -> Vec<TimeSpan> {
+    let mut end = random(state, 50_000) - 25_000;
+    (0..cues)
+        .map(|_| {
+            let start = end + random(state, gap);
+            end = start + 1 + random(state, duration);
+            span(start, end)
+        })
+        .collect()
+}
+
+#[test]
+fn pipeline_matches_the_serial_fit_exactly() {
+    let mut state = 0x0b5e_55ed_c0de_2026;
+    let cases = if cfg!(debug_assertions) { 400 } else { 4000 };
+    for case in 0..cases {
+        // Mostly short timelines with every degenerate shape, and some long enough for many blocks.
+        let limit = if case % 50 == 0 { 400 } else { 60 };
+        let [cues, reference_cues] = [0; 2].map(|_| 1 + random(&mut state, limit) as usize);
+        let gap = [1, 20, 3000, 200_000][random(&mut state, 4) as usize];
+        let duration = [1, 30, 3000][random(&mut state, 3) as usize];
+        let reference = timeline(&mut state, reference_cues, gap, duration);
+        let mut input = if case % 3 == 0 {
+            reference.clone()
+        } else {
+            timeline(&mut state, cues, gap, duration)
+        };
+        let half = input.len() / 2;
+        input[half..]
+            .iter_mut()
+            .for_each(|cue| *cue = *cue + TimeDelta::from_i64(777));
+        let penalty = [0, 1, 1 << 24, 1 << 30][random(&mut state, 4) as usize];
+        let speed = [None, Some(1.0), Some(3.0), Some(100.0)][random(&mut state, 4) as usize];
+        let scorers: [fn(TimeDelta, TimeDelta) -> f64; 3] =
+            [
+                crate::standard_scoring,
+                overlap_scoring,
+                |a, b| if a < b { 0.5 } else { 0.25 },
+            ];
+        let scorer = scorers[case % 3];
+        let fit = SplitFit::new(&reference, &input, penalty, speed, scorer);
+        let threads = 1 + case % 8;
+        assert_eq!(
+            pipeline::run(&fit, threads, NoProgressHandler),
+            fit.run(NoProgressHandler),
+            "case {case}, {threads} threads"
+        );
+    }
+}
+
+#[test]
+fn threads_change_no_public_result_and_only_the_caller_sees_progress() {
+    #[derive(Default)]
+    struct Steps(Vec<i64>, Option<std::thread::ThreadId>);
+    impl ProgressHandler for &mut Steps {
+        fn init(&mut self, steps: i64) {
+            self.1 = Some(std::thread::current().id());
+            self.0.push(steps);
+        }
+        fn inc(&mut self) {
+            assert_eq!(self.1, Some(std::thread::current().id()));
+            self.0[0] -= 1;
+        }
+        fn finish(&mut self) {
+            self.0.push(-1);
+        }
+    }
+    let mut state = 0x7357_0000_1111_2222;
+    let reference = timeline(&mut state, 320, 5000, 3500);
+    let mut input: Vec<_> = reference.iter().map(|&cue| cue + TimeDelta::from_i64(2800)).collect();
+    // Overlapping and unsorted cues are mapped back to the caller's order.
+    input.extend_from_within(10..20);
+    let expected = align(
+        &reference,
+        &input,
+        7.0,
+        Some(1.0),
+        crate::standard_scoring,
+        NoProgressHandler,
+    );
+    for threads in [0, 1, 2, 6, 64] {
+        let mut steps = Steps::default();
+        let scorer = crate::standard_scoring;
+        let actual = align_with_threads(&reference, &input, 7.0, Some(1.0), scorer, &mut steps, threads);
+        assert_eq!(actual.0, expected.0);
+        assert_eq!(actual.1.to_bits(), expected.1.to_bits());
+        assert_eq!(steps.0, [0, -1], "{threads} threads");
+    }
+}
+
+#[test]
+fn a_panic_in_any_row_ends_the_pipeline_with_the_original_message() {
+    let mut state = 0x1234_5678_9abc_def1;
+    let reference = timeline(&mut state, 40, 5000, 3500);
+    // Every cue has its own length, so the scorer can recognize a row.
+    let input: Vec<_> = (0..40).map(|i| span(i * 5000, i * 5000 + 1000 + i)).collect();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for bad_row in [0, 1, 2, 5, 20, 39] {
+            for threads in [2, 3, 6] {
+                let scorer = move |_: TimeDelta, cue: TimeDelta| {
+                    assert_ne!(cue.as_i64(), 1000 + bad_row, "scorer rejected the cue");
+                    0.5
+                };
+                let run = || {
+                    pipeline::run(
+                        &SplitFit::new(&reference, &input, 5, None, scorer),
+                        threads,
+                        NoProgressHandler,
+                    )
+                };
+                let panic = std::panic::catch_unwind(run).unwrap_err();
+                sender.send(panic.downcast::<String>().map(|message| *message)).unwrap();
+            }
+        }
+    });
+    for _ in 0..18 {
+        let message = receiver
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the pipeline hangs");
+        assert!(message.expect("the original panic").contains("scorer rejected the cue"));
+    }
+}
+
+#[test]
+fn a_long_unread_row_is_freed_without_recursion() {
+    // Block lists are only this long after a panic, but then they must not overflow the stack.
+    pipeline::drop_unread_row(200_000);
 }

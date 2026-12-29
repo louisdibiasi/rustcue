@@ -181,19 +181,6 @@ pub struct RatingBuffer {
 
 impl RatingBuffer {
     #[inline]
-    pub fn iter(&self) -> RatingIterator<std::iter::Cloned<impl Iterator<Item = &RatingSegment>>> {
-        RatingIterator::<_> {
-            start: self.start,
-            iter: self.buffer.iter().cloned(),
-        }
-    }
-
-    #[inline]
-    pub fn first_end_point(&self) -> Option<Point> {
-        self.buffer.first().map(|rating_segment| rating_segment.end_point)
-    }
-
-    #[inline]
     pub fn maximum(&self) -> (Rating, Point) {
         let (max, max_point, _) = self.buffer.iter().fold(
             (Rating::zero(), self.start, self.start),
@@ -479,10 +466,14 @@ impl<I: DI> DualIterator<I> {
         }
     }
 
+    /// Saves the offsets and sends the simplified ratings to `ratings`.
     #[inline]
-    pub fn save_separate(self, epsilon: RatingDelta, mut rating_scratch: Vec<RatingSegment>) -> SeparateDualBuffer {
-        rating_scratch.clear();
-        let (rating_buffer, offset_buffer): (Vec<RatingSegment>, Vec<OffsetSegment>) = into_push_iter(
+    pub fn save_separate<R: PushIterator<Item = RatingSegment>>(
+        self,
+        epsilon: RatingDelta,
+        ratings: R,
+    ) -> (R::Output, OffsetBuffer) {
+        let (ratings, buffer) = into_push_iter(
             self.iter,
             dual_push_iter(
                 only_ratings_push_iter(simplifiy_ratings_push_iter(
@@ -490,7 +481,7 @@ impl<I: DI> DualIterator<I> {
                     discard_start_times_push_iter(aggressive_simplifiy_ratings_push_iter(
                         self.start,
                         epsilon,
-                        discard_start_times_push_iter(CollectToVecPushIterator { v: rating_scratch }),
+                        discard_start_times_push_iter(ratings),
                     )),
                 )),
                 only_offsets_push_iter(simplifiy_offsets_push_iter(
@@ -499,17 +490,8 @@ impl<I: DI> DualIterator<I> {
                 )),
             ),
         );
-
-        SeparateDualBuffer {
-            rating_buffer: RatingBuffer {
-                start: self.start,
-                buffer: rating_buffer,
-            },
-            offset_buffer: OffsetBuffer {
-                start: self.start,
-                buffer: offset_buffer,
-            },
-        }
+        let start = self.start;
+        (ratings, OffsetBuffer { start, buffer })
     }
 
     #[inline]
@@ -741,12 +723,6 @@ impl OffsetBuffer {
         };
         self.buffer[idx].data.advanced_offset(t - segment_start)
     }
-}
-
-#[derive(Debug)]
-pub struct SeparateDualBuffer {
-    pub rating_buffer: RatingBuffer,
-    pub offset_buffer: OffsetBuffer,
 }
 
 pub type DualFullSegmentIterator<I> = FullSegmentIterator<DualInfo, I>; // TODO: rename to DualFullIterator
@@ -1111,7 +1087,7 @@ impl<I1: DI, I2: RI> Iterator for RatingAdderIterator2<I1, I2> {
 
 // ----------------------------------------------------------------------------------------------------
 
-trait PushIterator {
+pub trait PushIterator {
     type Item;
     type Output;
 
@@ -1444,8 +1420,16 @@ where
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////
 
-struct CollectToVecPushIterator<T> {
+pub struct CollectToVecPushIterator<T> {
     v: Vec<T>,
+}
+
+impl<T> CollectToVecPushIterator<T> {
+    /// Replaces the content of `v` and reuses its allocation.
+    pub fn reusing(mut v: Vec<T>) -> Self {
+        v.clear();
+        Self { v }
+    }
 }
 
 impl<T> PushIterator for CollectToVecPushIterator<T> {

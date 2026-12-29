@@ -1,7 +1,7 @@
 //! Media alignment selection and split-support helpers.
 
 use rustcue_core::{
-    TimeDelta as AlgTimeDelta, TimePoint as AlgTimePoint, TimeSpan as AlgTimeSpan, align, align_nosplit,
+    TimeDelta as AlgTimeDelta, TimePoint as AlgTimePoint, TimeSpan as AlgTimeSpan, align_nosplit, align_with_threads,
     get_timeline_overlap, standard_scoring,
 };
 
@@ -20,13 +20,14 @@ pub(super) fn fit_media_timing(
 ) -> (Vec<AlgTimeDelta>, f64) {
     let ((deltas, split_score), (offset, fixed_score)) = std::thread::scope(|scope| {
         let nosplit_handle = scope.spawn(|| align_nosplit(reference, input, standard_scoring, NoProgressInfo {}));
-        let split_res = align(
+        let split_res = align_with_threads(
             reference,
             input,
             args.split_penalty,
             args.speed_optimization,
             standard_scoring,
             progress,
+            args.align_threads,
         );
         let nosplit_res = nosplit_handle.join().expect("align_nosplit worker panicked");
         (split_res, nosplit_res)

@@ -79,13 +79,15 @@ fn sync_folder(folder: &Path, args: &crate::arguments::Arguments) -> anyhow::Res
     let total_start = Instant::now();
     let plan = rustcue::folder::plan_folder(folder, args.recursive)?;
 
+    let workers = available_threads().min(MAX_FOLDER_WORKERS);
+    let job_args = args.shared_by(workers.min(plan.pairs.len()));
     let outcomes = rustcue::folder::sync_all_parallel(
         &plan,
         args.dry_run,
-        available_threads().min(MAX_FOLDER_WORKERS),
+        workers,
         |video| {
             logln!();
-            prepare_reference_file(video, args, None, true)
+            prepare_reference_file(video, &job_args, None, true)
         },
         |video, reference, subtitle, original| {
             logln!();
@@ -93,7 +95,7 @@ fn sync_folder(folder: &Path, args: &crate::arguments::Arguments) -> anyhow::Res
                 SubtitleFileHandler::parse_sub_file(subtitle, original, args.encoding_inc, args.sub_fps_inc)?;
             warn_about_guessed_encoding(subtitle, &inc_file, "encoding-inc");
             single_file::emit_subtitle_diagnostics(&inc_file, subtitle, "input");
-            let synchronized = synchronize(video, reference, subtitle, inc_file, args)?;
+            let synchronized = synchronize(video, reference, subtitle, inc_file, &job_args)?;
             Ok(if let Some(reason) = synchronized.review {
                 Correction::NeedsReview(reason)
             } else if synchronized.was_in_sync {
