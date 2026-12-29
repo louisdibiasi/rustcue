@@ -5,7 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::mem::{offset_of, size_of};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -25,6 +25,12 @@ const SECURITY_FIELDS: u32 = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMA
 // GetVolumeInformationByHandleW filesystem capability flags.
 const PERSISTENT_ACLS: u32 = 0x8;
 const NAMED_STREAMS: u32 = 0x40000;
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtSetSecurityObject(file: HANDLE, fields: u32, descriptor: PSECURITY_DESCRIPTOR) -> i32;
+    fn RtlNtStatusToDosError(status: i32) -> u32;
+}
 
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
@@ -88,7 +94,6 @@ fn volume_capabilities(file: &File) -> io::Result<u32> {
             length: u32,
             class: i32,
         ) -> i32;
-        fn RtlNtStatusToDosError(status: i32) -> u32;
     }
     const FILE_FS_ATTRIBUTE_INFORMATION: i32 = 5;
     // IO_STATUS_BLOCK is two pointer-sized slots. The first field of
@@ -162,8 +167,7 @@ fn attributes(file: &File) -> io::Result<u32> {
         .map(|info| info.FileAttributes)
         .or_else(|error| {
             if unsupported(&error) {
-                file.metadata()
-                    .map(|metadata| std::os::windows::fs::MetadataExt::file_attributes(&metadata))
+                file.metadata().map(|metadata| metadata.file_attributes())
             } else {
                 Err(error)
             }
@@ -181,6 +185,21 @@ fn attributes(file: &File) -> io::Result<u32> {
         ));
     }
     Ok(attributes & DOS_FLAGS)
+}
+
+fn set_attributes(file: &File, flags: u32) -> io::Result<()> {
+    let basic = FILE_BASIC_INFO {
+        FileAttributes: if flags == 0 { FILE_ATTRIBUTE_NORMAL } else { flags },
+        ..Default::default()
+    };
+    check(unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&basic as *const FILE_BASIC_INFO).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    })
 }
 
 #[derive(Default)]
@@ -257,6 +276,14 @@ impl Security {
                     null(),
                 )
             })?;
+        }
+        let actual = Self::read(file)?;
+        if self.control & SE_DACL_AUTO_INHERITED != actual.control & SE_DACL_AUTO_INHERITED {
+            // SetSecurityInfo can set AUTO_INHERITED even when the original only
+            // records inherited ACEs. Apply the saved descriptor to the open stage
+            // so a directory rename cannot redirect the ACL update.
+            let result = unsafe { NtSetSecurityObject(file.as_raw_handle(), fields, self._descriptor.0) };
+            status(unsafe { RtlNtStatusToDosError(result) })?;
         }
         if !self.matches(&Self::read(file)?)? {
             return Err(io::Error::other(
@@ -498,18 +525,7 @@ impl Replacement {
             writer.write_all(data)?;
             writer.sync_all()?;
         }
-        let basic = FILE_BASIC_INFO {
-            FileAttributes: if flags == 0 { FILE_ATTRIBUTE_NORMAL } else { flags },
-            ..Default::default()
-        };
-        check(unsafe {
-            SetFileInformationByHandle(
-                replacement.file.as_raw_handle(),
-                FileBasicInfo,
-                (&basic as *const FILE_BASIC_INFO).cast(),
-                size_of::<FILE_BASIC_INFO>() as u32,
-            )
-        })?;
+        set_attributes(&replacement.file, flags)?;
         if let Some(security) = &replacement.original_security {
             security.apply(&replacement.file)?;
         }
@@ -616,21 +632,38 @@ impl Replacement {
         self.installed = true;
         Ok(())
     }
-}
 
-impl Drop for Replacement {
-    fn drop(&mut self) {
-        if !self.installed {
-            let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
-            // Delete by handle even if the cloned DACL denies reopening the staged path.
-            unsafe {
+    fn delete_stage(&self) -> io::Result<()> {
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let delete = || {
+            // Use the retained DELETE access even if the cloned DACL denies reopening.
+            check(unsafe {
                 SetFileInformationByHandle(
                     self.file.as_raw_handle(),
                     FileDispositionInfo,
                     (&disposition as *const FILE_DISPOSITION_INFO).cast(),
                     size_of::<FILE_DISPOSITION_INFO>() as u32,
                 )
-            };
+            })
+        };
+        if let Err(error) = delete() {
+            let flags = self.file.metadata()?.file_attributes();
+            if flags & FILE_ATTRIBUTE_READONLY == 0 {
+                return Err(error);
+            }
+            set_attributes(&self.file, flags & !FILE_ATTRIBUTE_READONLY)?;
+            delete()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Replacement {
+    fn drop(&mut self) {
+        if !self.installed
+            && let Err(error) = self.delete_stage()
+        {
+            crate::log_stderr(format_args!("warn: could not remove the staged subtitle: {error}"));
         }
     }
 }
@@ -661,4 +694,19 @@ fn rename(file: &File, path: &Path, class: FILE_INFO_BY_HANDLE_CLASS, flags: u32
 
 pub(crate) fn move_noreplace(source: &Path, destination: &Path) -> io::Result<()> {
     check(unsafe { MoveFileW(wide(source).as_ptr(), wide(destination).as_ptr()) })
+}
+
+#[cfg(test)]
+#[test]
+fn abandoned_stage_is_removed_even_if_it_becomes_read_only() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().canonicalize().unwrap().join("movie.srt");
+    std::fs::write(&path, b"original").unwrap();
+    let staged = Replacement::prepare(&path, b"updated", false).unwrap();
+    let mut permissions = staged.file.metadata().unwrap().permissions();
+    permissions.set_readonly(true);
+    staged.file.set_permissions(permissions).unwrap();
+    drop(staged);
+    assert_eq!(std::fs::read(&path).unwrap(), b"original");
+    assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 1);
 }

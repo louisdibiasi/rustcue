@@ -92,6 +92,42 @@ const TWO_CUE_REFERENCE: &str = "1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:00
 
 #[cfg(windows)]
 #[test]
+fn replaces_a_file_in_a_protected_directory() {
+    let scratch = Scratch::new("private-directory");
+    let reference = scratch.file("reference.srt", TWO_CUE_REFERENCE);
+    let input = scratch.file("input.srt", &timed_srt(&[(2000, 3000), (4000, 5000)]));
+    let private = scratch.path("private");
+    let powershell = |path: &Path, script: &str| {
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("RUSTCUE_TEST_FILE", path)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        output.stdout
+    };
+    powershell(
+        &private,
+        "$ErrorActionPreference='Stop'; $acl=New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'); [void][IO.Directory]::CreateDirectory($env:RUSTCUE_TEST_FILE,$acl)",
+    );
+    let destination = private.join("output.srt");
+    fs::write(&destination, "prior").unwrap();
+    let descriptor = || {
+        powershell(
+            &destination,
+            "$ErrorActionPreference='Stop'; [IO.File]::GetAccessControl($env:RUSTCUE_TEST_FILE).Sddl",
+        )
+    };
+    let prior = descriptor();
+    let output = rustcue(&[&reference, &input, &destination], &["--no-split", "-g"]);
+    assert_success(&output);
+    assert_eq!(descriptor(), prior);
+    assert_eq!(worst_cue_error(&destination, &[(1000, 2000), (3000, 4000)]), 0);
+    assert_eq!(fs::read_dir(&private).unwrap().count(), 1);
+}
+
+#[cfg(windows)]
+#[test]
 fn replacement_preserves_destination_metadata() {
     use std::os::windows::fs::MetadataExt;
     let scratch = Scratch::new("destination-metadata");

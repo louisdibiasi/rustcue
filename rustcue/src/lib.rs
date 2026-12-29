@@ -182,7 +182,30 @@ pub fn write_data_to_file(path: &Path, d: Vec<u8>) -> std::result::Result<(), Fi
         file.as_file().set_permissions(permissions).map_err(write_error)?;
     }
     file.as_file().sync_all().map_err(write_error)?;
-    file.persist(output).map(drop).map_err(|error| write_error(error.error))
+    publish_output(file, &output).map_err(write_error)
+}
+
+fn publish_output(file: tempfile::NamedTempFile, output: &Path) -> std::io::Result<()> {
+    // An existing Windows destination must go through metadata-preserving replacement.
+    #[cfg(windows)]
+    let result = file.persist_noclobber(output);
+    #[cfg(not(windows))]
+    let result = file.persist(output);
+    result.map(drop).map_err(|error| error.error)
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn new_output_does_not_overwrite_a_file_created_while_staging() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut stage = tempfile::NamedTempFile::new_in(scratch.path()).unwrap();
+    stage.write_all(b"corrected").unwrap();
+    let output = scratch.path().join("movie.srt");
+    std::fs::write(&output, b"concurrent save").unwrap();
+    let error = publish_output(stage, &output).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&output).unwrap(), b"concurrent save");
+    assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 1);
 }
 
 /// The extension of `path` in lower case, so that `movie.SRT` is treated like `movie.srt`.
