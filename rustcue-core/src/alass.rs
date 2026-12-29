@@ -49,6 +49,29 @@ impl ProgressHandler for NoProgressHandler {}
 /// The "main" structure which holds the infomation needed to align the subtitles to each other.
 pub struct Aligner;
 
+struct SpanRatingScratch {
+    endpoints: Vec<TimePoint>,
+    touching: Vec<usize>,
+    slopes: Vec<RatingDeltaDelta>,
+}
+
+impl SpanRatingScratch {
+    fn new(reference: &[TimeSpan]) -> Self {
+        let endpoints = reference.iter().flat_map(|span| [span.start(), span.end()]).collect();
+        let touching = reference
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| pair[0].end() == pair[1].start())
+            .map(|(i, _)| 2 * i + 1)
+            .collect();
+        Self {
+            endpoints,
+            touching,
+            slopes: Vec::with_capacity(2 * reference.len()),
+        }
+    }
+}
+
 impl Aligner {
     pub fn get_offsets_bounds(ref_spans: &[TimeSpan], in_spans: &[TimeSpan]) -> (TimeDelta, TimeDelta) {
         assert!(!ref_spans.is_empty());
@@ -183,14 +206,24 @@ impl Aligner {
         if num_entries as f64 > num_slots as f64 * 0.1 {
             Self::align_constant_delta_bucket_sort(ref_spans, in_spans, score_fn)
         } else {
-            Self::align_constant_delta_merge_sort(ref_spans, in_spans, score_fn)
+            Self::align_constant_delta_sort(ref_spans, in_spans, score_fn, true)
         }
     }
 
+    #[cfg(test)]
     pub fn align_constant_delta_merge_sort(
         ref_spans: &[TimeSpan],
         in_spans: &[TimeSpan],
         score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
+    ) -> (TimeDelta, Rating) {
+        Self::align_constant_delta_sort(ref_spans, in_spans, score_fn, false)
+    }
+
+    fn align_constant_delta_sort(
+        ref_spans: &[TimeSpan],
+        in_spans: &[TimeSpan],
+        score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
+        allow_packed: bool,
     ) -> (TimeDelta, Rating) {
         #[derive(Clone, Copy)]
         struct DeltaCorrect {
@@ -207,6 +240,35 @@ impl Aligner {
         let row_len = ref_spans.len().checked_mul(4).expect("too many offset events");
         assert!(row_len != 0 && !in_spans.is_empty(), "delta corrects cannot be empty");
         let len = row_len.checked_mul(in_spans.len()).expect("too many offset events");
+        let mut slopes = in_spans.iter().flat_map(|input| {
+            ref_spans
+                .iter()
+                .map(move |reference| RatingDelta::compute_rating_delta(input.len(), reference.len(), score_fn))
+        });
+        let (mut uniform_slope, mut uniform_count, mut mismatch) = (RatingDelta::zero(), 0, None);
+        if allow_packed && len >= 1024 {
+            uniform_slope = slopes.next().unwrap();
+            uniform_count = 1;
+            // A uniform positive slope (as used by overlap scoring) only needs
+            // a time and sign. Bound the sum so simultaneous events can be reordered.
+            if uniform_slope > 0 && uniform_slope.checked_mul(len as i64).is_some() {
+                for slope in slopes.by_ref() {
+                    if slope != uniform_slope {
+                        mismatch = Some(slope);
+                        break;
+                    }
+                    uniform_count += 1;
+                }
+                if mismatch.is_none() {
+                    return Self::align_uniform_delta_sort(ref_spans, in_spans, uniform_slope, len);
+                }
+            }
+        }
+        // Replay the consumed coefficients, then evaluate the remaining pairs
+        // in the original order. User-supplied scorers are called once per pair.
+        let mut slopes = std::iter::repeat_n(uniform_slope, uniform_count)
+            .chain(mismatch)
+            .chain(slopes);
         let mut all_delta_corrects = vec![DeltaCorrect::new(0, TimeDelta::zero()); len];
 
         for (incorrect_ts, row) in in_spans.iter().zip(all_delta_corrects.chunks_exact_mut(row_len)) {
@@ -231,8 +293,7 @@ impl Aligner {
                     )
                 };
 
-                let rating_delta_delta: RatingDeltaDelta =
-                    RatingDelta::compute_rating_delta(incorrect_ts.len(), reference_ts.len(), score_fn);
+                let rating_delta_delta = slopes.next().unwrap();
 
                 rise[i] = DeltaCorrect::new(rating_delta_delta, rise_time - incorrect_ts.start());
                 up[i] = DeltaCorrect::new(-rating_delta_delta, up_time - incorrect_ts.start());
@@ -265,6 +326,43 @@ impl Aligner {
         (maximum.1, maximum.0)
     }
 
+    fn align_uniform_delta_sort(
+        ref_spans: &[TimeSpan],
+        in_spans: &[TimeSpan],
+        slope: RatingDelta,
+        len: usize,
+    ) -> (TimeDelta, Rating) {
+        let (lo, _) = Self::get_offsets_bounds(ref_spans, in_spans);
+        // Offsets relative to lo use at most 63 bits in a validated alignment.
+        let encode = |point: TimeDelta, negative: bool| (((point - lo).as_i64() as u64) << 1) | u64::from(negative);
+        let mut events = Vec::with_capacity(len);
+        for input in in_spans {
+            for reference in ref_spans {
+                events.extend_from_slice(&[
+                    encode(reference.start() - input.end(), false),
+                    encode(reference.end() - input.end(), true),
+                    encode(reference.start() - input.start(), true),
+                    encode(reference.end() - input.start(), false),
+                ]);
+            }
+        }
+        events.sort_unstable();
+        let offset = |event| TimeDelta::from_i64((event >> 1) as i64);
+        let mut rating = Rating::zero();
+        let mut delta = RatingDelta::zero();
+        let mut maximum = (Rating::zero(), lo);
+        for pair in events.windows(2) {
+            delta += if pair[0] & 1 == 0 { slope } else { -slope };
+            let next = offset(pair[1]);
+            rating = Rating::add_mul(rating, delta, next - offset(pair[0]));
+            if rating > maximum.0 {
+                maximum = (rating, lo + next);
+            }
+        }
+        assert!(rating.is_zero_score());
+        (maximum.1, maximum.0)
+    }
+
     pub fn align_with_splits(
         ref_spans: &[TimeSpan],
         in_spans: &[TimeSpan],
@@ -294,7 +392,7 @@ impl Aligner {
         let mut offset_buffers: Vec<OffsetBuffer> = Vec::with_capacity(in_spans.len().saturating_sub(1));
 
         // Reuse scratch buffers across all cues instead of allocating per iteration.
-        let mut rdd_scratch: Vec<RatingDeltaDelta> = Vec::with_capacity(ref_spans.len());
+        let mut span_scratch = SpanRatingScratch::new(ref_spans);
         let mut single_span_buf: Vec<RatingSegment> = Vec::with_capacity(ref_spans.len() * 4 + 1);
 
         Self::fill_single_span_ratings(
@@ -303,7 +401,7 @@ impl Aligner {
             score_fn,
             min_offset,
             max_offset,
-            &mut rdd_scratch,
+            &mut span_scratch,
             &mut single_span_buf,
         );
         let mut cumulative_rating_buffer = RatingBuffer {
@@ -350,7 +448,7 @@ impl Aligner {
                 score_fn,
                 min_offset,
                 max_offset,
-                &mut rdd_scratch,
+                &mut span_scratch,
                 &mut single_span_buf,
             );
             let single_span_ratings = crate::segments::RatingIterator {
@@ -402,25 +500,28 @@ impl Aligner {
 
     /// Writes the piecewise-linear rating curve for aligning `in_span` against sorted,
     /// non-overlapping `ref_spans` across `[min_offset, max_offset)` using a zero-allocation
-    /// 4-way merge over the already-sorted endpoint arrays.
+    /// two-way merge of the reference edges shifted by each input endpoint.
     fn fill_single_span_ratings(
         ref_spans: &[TimeSpan],
         in_span: TimeSpan,
         score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
         min_offset: TimeDelta,
         max_offset: TimeDelta,
-        rdd_scratch: &mut Vec<RatingDeltaDelta>,
+        scratch: &mut SpanRatingScratch,
         out: &mut Vec<RatingSegment>,
     ) {
-        let len = ref_spans.len();
         let in_start = in_span.start();
         let in_end = in_span.end();
         let in_len = in_span.len();
 
-        rdd_scratch.clear();
-        rdd_scratch.reserve(len);
+        scratch.slopes.clear();
         for &ref_span in ref_spans {
-            rdd_scratch.push(RatingDelta::compute_rating_delta(ref_span.len(), in_len, score_fn));
+            let slope = RatingDelta::compute_rating_delta(ref_span.len(), in_len, score_fn);
+            scratch.slopes.extend_from_slice(&[slope, -slope]);
+        }
+        // The four-stream merge processed starts before ends at a shared edge.
+        for &i in &scratch.touching {
+            scratch.slopes.swap(i, i + 1);
         }
 
         out.clear();
@@ -481,53 +582,30 @@ impl Aligner {
             }
         }
 
-        let (mut i0, mut i1, mut i2, mut i3) = (0usize, 0usize, 0usize, 0usize);
         let max_t = i64::MAX;
-
+        let (mut i, mut j) = (0, 0);
+        let edge_at = |index: usize, input_edge: TimePoint| {
+            scratch
+                .endpoints
+                .get(index)
+                .map_or(max_t, |&edge| (edge - input_edge).as_i64())
+        };
+        let (mut t0, mut t1) = (edge_at(i, in_end), edge_at(j, in_start));
         loop {
-            let t0 = if i0 < len {
-                (ref_spans[i0].start() - in_end).as_i64()
-            } else {
-                max_t
-            };
-            let t1 = if i1 < len {
-                (ref_spans[i1].end() - in_end).as_i64()
-            } else {
-                max_t
-            };
-            let t2 = if i2 < len {
-                (ref_spans[i2].start() - in_start).as_i64()
-            } else {
-                max_t
-            };
-            let t3 = if i3 < len {
-                (ref_spans[i3].end() - in_start).as_i64()
-            } else {
-                max_t
-            };
-
-            let m01 = t0.min(t1);
-            let m23 = t2.min(t3);
-            let next_t = m01.min(m23);
+            let next_t = t0.min(t1);
             if next_t == max_t {
                 break;
             }
 
             let dd = if next_t == t0 {
-                let d = rdd_scratch[i0];
-                i0 += 1;
-                d
-            } else if next_t == t1 {
-                let d = -rdd_scratch[i1];
-                i1 += 1;
-                d
-            } else if next_t == t2 {
-                let d = -rdd_scratch[i2];
-                i2 += 1;
+                let d = scratch.slopes[i];
+                i += 1;
+                t0 = edge_at(i, in_end);
                 d
             } else {
-                let d = rdd_scratch[i3];
-                i3 += 1;
+                let d = -scratch.slopes[j];
+                j += 1;
+                t1 = edge_at(j, in_start);
                 d
             };
 
@@ -607,7 +685,7 @@ mod tests {
             let (min_offset, max_offset) = (min_offset - TimeDelta::one(), max_offset + TimeDelta::one());
 
             for in_span in in_spans {
-                let mut rdd_scratch = Vec::new();
+                let mut span_scratch = SpanRatingScratch::new(&ref_spans);
                 let mut single_span_buf = Vec::new();
                 Aligner::fill_single_span_ratings(
                     &ref_spans,
@@ -615,7 +693,7 @@ mod tests {
                     crate::standard_scoring,
                     min_offset,
                     max_offset,
-                    &mut rdd_scratch,
+                    &mut span_scratch,
                     &mut single_span_buf,
                 );
                 let last: RatingFullSegment = crate::segments::RatingIterator {
