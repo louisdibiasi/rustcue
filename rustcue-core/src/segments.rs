@@ -600,6 +600,7 @@ where
     /// The start timepoint of the offset, which has the maximum rating
     current_best_timepoint: Point,
 
+    pending_input: Option<DualFullSegment>,
     stored_segment: Option<DualFullSegment>,
 }
 
@@ -610,6 +611,7 @@ impl<I: FullDualSegments> LeftToRightMaximumIterator<I> {
             input_iter: i,
             current_best_rating: Rating::zero(),
             current_best_timepoint: start,
+            pending_input: None,
             stored_segment: None,
         }
     }
@@ -641,31 +643,33 @@ impl<I: FullDualSegments> Iterator for LeftToRightMaximumIterator<I> {
             return Some(stored_segment);
         }
 
-        // TODO: unify segments when possible
-        let segment: DualFullSegment;
-
-        {
-            let _segment = self.input_iter.next()?;
-            segment = _segment
-        }
+        let segment = self.pending_input.take().or_else(|| self.input_iter.next())?;
 
         let segment_start_rating = segment.start_rating();
         let segment_end_rating = segment.end_rating();
 
-        let start_offset = segment.data.offset_info.offset;
-        let end_offset = segment.data.offset_info.end_offset(segment.span.len());
-
         if segment_start_rating <= self.current_best_rating && segment_end_rating <= self.current_best_rating {
-            Some(self.constant_segment(segment.span))
+            // A linear segment whose endpoints are dominated cannot improve the prefix.
+            // Consecutive dominated segments have the same rating and predecessor, so
+            // they would be merged by the simplifier before entering the envelope.
+            let mut extent = segment.span;
+            for next in self.input_iter.by_ref() {
+                if next.start_rating() > self.current_best_rating || next.end_rating() > self.current_best_rating {
+                    self.pending_input = Some(next);
+                    break;
+                }
+                extent.end = next.span.end;
+            }
+            Some(self.constant_segment(extent))
         } else if segment_start_rating >= self.current_best_rating {
             if segment_start_rating >= segment_end_rating {
                 self.current_best_rating = segment_start_rating;
-                self.current_best_timepoint = start_offset;
+                self.current_best_timepoint = segment.data.offset_info.offset;
 
                 Some(self.constant_segment(segment.span))
             } else {
                 self.current_best_rating = segment_end_rating;
-                self.current_best_timepoint = end_offset;
+                self.current_best_timepoint = segment.data.offset_info.end_offset(segment.span.len());
 
                 Some(segment)
             }
@@ -701,7 +705,7 @@ impl<I: FullDualSegments> Iterator for LeftToRightMaximumIterator<I> {
             };
 
             self.current_best_rating = segment_end_rating;
-            self.current_best_timepoint = end_offset;
+            self.current_best_timepoint = segment.data.offset_info.end_offset(segment.span.len());
 
             let segment2 = DualFullSegment {
                 span: PointSpan::new(segment.span.start + switch_timedelta, segment.span.end),
@@ -1125,6 +1129,7 @@ struct AggressiveSimplifySegmentData {
     seg: RatingFullSegment,
     offset_interval: Interval,
     pivot: Point,
+    pivot_rating: Rating,
 }
 
 struct AggressiveSimplifyRatingPushIterator<I: PushIterator<Item = RatingFullSegment>> {
@@ -1165,17 +1170,57 @@ impl<I: PushIterator<Item = RatingFullSegment>> AggressiveSimplifyRatingPushIter
         pivot: Point,
         max_diff: RatingDelta,
     ) -> Interval {
+        let last = seg.span.end - TimeDelta::one();
+        #[cfg(target_arch = "x86_64")]
+        if seg.span.start != pivot && last != pivot {
+            return Self::segment_interval_sse2(seg, last, pivot_rating, pivot, max_diff);
+        }
         let interval1 =
             Self::get_min_max_offset_for_target(seg.data.start_rating(), seg.span.start, pivot_rating, pivot, max_diff);
         let interval2 = Self::get_min_max_offset_for_target(
             seg.data.end_rating(seg.span.len()),
-            seg.span.end - TimeDelta::one(),
+            last,
             pivot_rating,
             pivot,
             max_diff,
         );
 
         Self::intersect_intervals(interval1, interval2)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    fn segment_interval_sse2(
+        seg: RatingFullSegment,
+        last: Point,
+        pivot_rating: Rating,
+        pivot: Point,
+        max_diff: RatingDelta,
+    ) -> Interval {
+        use std::arch::x86_64::*;
+
+        let first_diff = seg.data.start_rating() - pivot_rating;
+        let last_diff = seg.end_rating() - pivot_rating;
+        // SSE2 is guaranteed on x86-64. Each lane uses the same reciprocal and
+        // multiplication, with the same rounding, as the scalar endpoint calculation.
+        unsafe {
+            let distances = _mm_set_pd((last - pivot).as_f64(), (seg.span.start - pivot).as_f64());
+            let reciprocal = _mm_div_pd(_mm_set1_pd(1.0), distances);
+            let first = _mm_mul_pd(
+                _mm_set_pd((last_diff - max_diff) as f64, (first_diff - max_diff) as f64),
+                reciprocal,
+            );
+            let second = _mm_mul_pd(
+                _mm_set_pd((last_diff + max_diff) as f64, (first_diff + max_diff) as f64),
+                reciprocal,
+            );
+            let lo = _mm_min_pd(first, second);
+            let hi = _mm_max_pd(first, second);
+            (
+                _mm_cvtsd_f64(_mm_max_sd(lo, _mm_unpackhi_pd(lo, lo))),
+                _mm_cvtsd_f64(_mm_min_sd(hi, _mm_unpackhi_pd(hi, hi))),
+            )
+        }
     }
 
     fn intersect_intervals(a: Interval, b: Interval) -> Interval {
@@ -1189,6 +1234,7 @@ impl<I: PushIterator<Item = RatingFullSegment>> AggressiveSimplifyRatingPushIter
         AggressiveSimplifySegmentData {
             seg,
             pivot,
+            pivot_rating,
             offset_interval: Self::get_min_max_offset_for_segment(seg, pivot_rating, pivot, self.epsilon),
         }
     }
@@ -1222,7 +1268,9 @@ impl<I: PushIterator<Item = RatingFullSegment>> PushIterator for AggressiveSimpl
         let seg = next_segment.with_start_point(current_segment.seg.span.end);
 
         let pivot_diff: TimeDelta = current_segment.pivot - current_segment.seg.span.start;
-        let pivot_rating = current_segment.seg.data.get_at(pivot_diff);
+        // A merge reconstructs the start rating from this pivot and the new
+        // slope, so evaluating the new line at the pivot gives the same integer.
+        let pivot_rating = current_segment.pivot_rating;
 
         let interval = Self::get_min_max_offset_for_segment(seg, pivot_rating, current_segment.pivot, self.epsilon);
 

@@ -1,4 +1,6 @@
-use crate::{Aligner, NoProgressHandler, TimeDelta, TimeSpan, align, overlap_scoring, prepare_time_spans};
+use crate::{
+    Aligner, NoProgressHandler, TimeDelta, TimeSpan, align, overlap_scoring, prepare_spans, prepare_time_spans,
+};
 use std::fmt::Write;
 
 fn span(start: i64, end: i64) -> TimeSpan {
@@ -23,6 +25,84 @@ fn spans(state: &mut u64, origin: i64, scale: i64) -> Vec<TimeSpan> {
         spans.swap(i, random(state, (i + 1) as u64) as usize);
     }
     spans
+}
+
+#[test]
+fn fps_candidate_scores_match_sorted_event_sweep() {
+    let mut state = 0x1a40_9a6c_5a37_be41;
+    let ratios = [1.0, 24.0 / 25.0, 25.0 / 24.0, 1.001, 1.0 / 1.001];
+    for case in 0..160 {
+        let scale = [1, 3, 47, 4096, 65536][case % 5];
+        // Include collisions, merged cues and signed times on either side of a bucket window.
+        let mut reference = spans(&mut state, -3 * scale, scale);
+        if case % 4 == 0 {
+            // Enough events to exercise packing as well as the small sorted sweep.
+            reference.extend((0..32).map(|i| {
+                let start = (100 + 4 * i) * scale;
+                span(start, start + random(&mut state, 4) + 1)
+            }));
+        }
+        let input = if case % 2 == 0 {
+            reference.iter().map(|cue| *cue + TimeDelta::from_i64(19)).collect()
+        } else {
+            spans(&mut state, 2 * scale, scale)
+        };
+        for width in [None, Some(8)] {
+            let prepare = |cues: &[TimeSpan], ratio| {
+                let scaled: Vec<_> = cues
+                    .iter()
+                    .map(|cue| {
+                        let cue = cue.scaled(ratio);
+                        width.map_or(cue, |width| {
+                            TimeSpan::new(cue.start(), cue.start() + TimeDelta::from_i64(width))
+                        })
+                    })
+                    .collect();
+                prepare_spans(&scaled)
+            };
+            let reference = prepare(&reference, 1.0);
+            for ratio in ratios {
+                let input = prepare(&input, ratio);
+                if reference.is_empty() || input.is_empty() {
+                    continue;
+                }
+                let expected = Aligner::align_constant_delta_merge_sort(&reference, &input, overlap_scoring);
+                let actual = Aligner::align_constant_delta(&reference, &input, overlap_scoring);
+                assert_eq!(actual, expected, "case {case}, width {width:?}, ratio {ratio}");
+                let (lo, hi) = Aligner::get_offsets_bounds(&reference, &input);
+                if (hi - lo).as_i64() <= 400_000 {
+                    let dense = Aligner::align_constant_delta_bucket_sort(&reference, &input, overlap_scoring);
+                    assert_eq!(dense, expected, "dense case {case}, width {width:?}, ratio {ratio}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sparse_sweep_preserves_large_keys_and_custom_scorer_calls() {
+    let reference: Vec<_> = (0..32)
+        .map(|i| {
+            let start = i << 58;
+            span(start, start + i + 1)
+        })
+        .collect();
+    let input: Vec<_> = (0..8).map(|i| span(2 * i, 2 * i + 1)).collect();
+    assert_eq!(
+        Aligner::align_constant_delta(&reference, &input, overlap_scoring),
+        Aligner::align_constant_delta_merge_sort(&reference, &input, overlap_scoring)
+    );
+
+    let calls = std::cell::RefCell::new(Vec::new());
+    let scorer = |a, b| {
+        let mut calls = calls.borrow_mut();
+        calls.push((a, b));
+        if calls.len() < 43 { 0.5 } else { 0.25 }
+    };
+    let expected = Aligner::align_constant_delta_merge_sort(&reference, &input, scorer);
+    let expected_calls = calls.take();
+    assert_eq!(Aligner::align_constant_delta(&reference, &input, scorer), expected);
+    assert_eq!(calls.take(), expected_calls);
 }
 
 #[test]

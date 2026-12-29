@@ -21,7 +21,8 @@ def srt(spans):
 
 def fixtures(ffmpeg):
     for name, count, low, high in [("tiny", 60, 2100, 12000), ("feature", 850, 2200, 10400),
-                                  ("sparse", 160, 90000, 270000), ("long", 1350, 14000, 28000)]:
+                                  ("sparse", 160, 90000, 270000), ("long", 1350, 14000, 28000),
+                                  ("wide", 420, 130000, 390000)]:
         rng = random.Random(278)
         start = 12000
         spans = []
@@ -34,8 +35,9 @@ def fixtures(ffmpeg):
             Path("cut.srt").write_bytes(srt((a + (2800 if i < 30 else 7200),
                                             b + (2800 if i < 30 else 7200))
                                            for i, (a, b) in enumerate(spans)))
-            Path("drift.srt").write_bytes(srt((round(a * 24 / 25) + 1337, round(b * 24 / 25) + 1337)
-                                             for a, b in spans))
+        if name in ("tiny", "wide"):
+            Path(f"{name}-drift.srt").write_bytes(srt((round(a * 24 / 25) + 1337, round(b * 24 / 25) + 1337)
+                                                     for a, b in spans))
     Path("short.srt").write_bytes(srt([(1000, 2000), (3000, 4000)]))
     Path("utf16.srt").write_bytes(srt([(2000, 3000), (4000, 5000)]).decode()
                                    .replace("Dialogue", "Café").replace("\n", "\r\n", 4).encode("utf-16"))
@@ -66,7 +68,7 @@ def fixtures(ffmpeg):
     Path("truncated.wav").write_bytes(Path("audio2.wav").read_bytes()[:37000])
 
 
-def run(exe, args, env, folder=False, overwrite=False):
+def run(exe, args, env, folder=False, overwrite=False, stages=None):
     dest = Path(args[2]) if len(args) > 2 and args[2].startswith("out.") else Path("out.srt")
     dest.unlink(missing_ok=True)
     if overwrite:
@@ -77,11 +79,21 @@ def run(exe, args, env, folder=False, overwrite=False):
                 path.unlink()
         Path("folder/film.srt").write_bytes(Path("audio2.srt").read_bytes())
     then = time.perf_counter_ns()
-    p = subprocess.run([exe, *args], capture_output=True, env=env, timeout=60)
+    command = [exe, *args]
+    if stages is not None:
+        command.append("--timings")
+    p = subprocess.run(command, capture_output=True, env=env, timeout=60)
     ms = (time.perf_counter_ns() - then) / 1e6
+    stderr = p.stderr
+    if stages is not None:
+        lines = stderr.splitlines(keepends=True)
+        timing, = (line for line in lines if line.startswith(b"timing: "))
+        stages.append({key: float(value.removesuffix("ms"))
+                       for key, value in (field.split("=") for field in timing.decode().split()[1:])})
+        stderr = b"".join(line for line in lines if line != timing)
     paths = sorted(Path("folder").iterdir()) if folder else [dest]
     files = [(str(f), f.read_bytes()) for f in paths if f.is_file() and f.suffix != ".mkv"]
-    return (p.returncode, p.stdout, p.stderr, files), ms
+    return (p.returncode, p.stdout, stderr, files), ms
 
 
 def main():
@@ -91,6 +103,9 @@ def main():
     parser.add_argument("--after", type=Path)
     parser.add_argument("--profile-variant", type=Path)
     parser.add_argument("--runs", type=int, default=7)
+    parser.add_argument("--stages", action="store_true", help="collect --timings for successful sync benchmarks")
+    parser.add_argument("--allow-batch-help", action="store_true",
+                        help="compare help against the baseline build with the pre-existing batch help")
     args = parser.parse_args()
     releases = {"before": args.before.resolve()}
     if args.after:
@@ -105,12 +120,14 @@ def main():
     for name in ("tiny", "feature", "sparse", "long"):
         benchmark[name] = [f"{name}.srt", f"{name}-in.srt", "out.srt"]
     benchmark["sparse-nosplit"] = [*benchmark["sparse"], "--no-split"]
+    benchmark["wide-fps-drift"] = ["wide.srt", "wide-drift.srt", "out.srt", "--no-split",
+                                  "--json", "--allow-low-confidence"]
     for name in ("audio2", "audio30"):
         benchmark[name] = [f"{name}.wav", f"{name}.srt", "out.srt", "--force-audio", "--allow-low-confidence"]
     benchmark["audio-default"] = ["audio2.wav", "audio2.srt", "out.srt", "--json", "--allow-low-confidence"]
     compare = {**benchmark, "help": ["--help"], "no-args": [], "unknown-option": ["--no-such-option"],
                "cut-exact": ["tiny.srt", "cut.srt", "out.srt", "-O", "0", "--json", "--allow-low-confidence"],
-               "drift": ["tiny.srt", "drift.srt", "out.srt", "--json"],
+               "drift": ["tiny.srt", "tiny-drift.srt", "out.srt", "--json"],
                "utf16": ["short.srt", "utf16.srt", "out.srt", "-l", "-g"],
                "malformed": ["short.srt", "malformed.srt", "out.srt", "--json"],
                "ass": ["short.srt", "shift.ass", "out.ass", "-l", "-g"],
@@ -129,7 +146,7 @@ def main():
                "tracks-json": ["--list-tracks", "tracks.mkv", "--json"],
                "truncated": ["truncated.wav", "audio2.srt", "out.srt", "--force-audio", "--json"],
                "folder": ["--folder", "folder"]}
-    evidence = {"exact": {}, "ms": {}, "sha256": {
+    evidence = {"exact": {}, "ms": {}, "stages_ms": {}, "installed_differences": {}, "sha256": {
         label: hashlib.sha256(path.read_bytes()).hexdigest()
         for label, path in {"installed": installed, **releases}.items()
     }}
@@ -144,6 +161,13 @@ def main():
             for name, command in compare.items():
                 initial = {"folder": name == "folder", "overwrite": name == "overwrite"}
                 expected, _ = run(installed, command, env, **initial)
+                if name in ("help", "no-args") and args.allow_batch_help:
+                    baseline, _ = run(releases["before"], command, env, **initial)
+                    if baseline != expected:
+                        assert baseline[0] == expected[0] and baseline[2:] == expected[2:]
+                        assert b"Batch usage:" in baseline[1]
+                        evidence["installed_differences"][name] = "baseline already includes batch help"
+                        expected = baseline
                 for label, exe in releases.items():
                     actual, _ = run(exe, command, env, **initial)
                     for field, old, new in zip(("exit", "stdout", "stderr", "files"), expected, actual):
@@ -154,10 +178,11 @@ def main():
                     expected_benchmark[name] = expected
             for name, command in benchmark.items():
                 samples = {key: [] for key in releases}
+                stages = {key: [] for key in releases} if args.stages and name != "version" else {}
                 order = list(releases)
                 for i in range(args.runs):
                     for label in order:
-                        actual, ms = run(releases[label], command, env)
+                        actual, ms = run(releases[label], command, env, stages=stages.get(label))
                         if actual[0] != 0 or ("out.srt" in command and not actual[3]):
                             raise RuntimeError(f"{name} failed: {actual[:3]}")
                         if actual != expected_benchmark[name]:
@@ -165,6 +190,8 @@ def main():
                         samples[label].append(ms)
                     order = order[1:] + order[:1]
                 evidence["ms"][name] = samples
+                if stages:
+                    evidence["stages_ms"][name] = stages
                 if args.runs:
                     print(name, {k: tuple(round(x, 2) for x in (statistics.median(v), min(v), max(v)))
                                  for k, v in samples.items()}, flush=True)
