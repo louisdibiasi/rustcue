@@ -9,6 +9,8 @@ on:
       - 'packaging/**'
       - 'npm/**'
       - '.github/workflows/**'
+      - 'bench/pgo.py'
+      - 'bench/fake_media_tools.rs'
   workflow_dispatch:
 
 permissions: {}
@@ -28,6 +30,43 @@ jobs:
       - name: Test npm wrapper
         working-directory: npm
         run: npm test
+
+  # The same build as in release.yml, so that a problem shows before a tag is pushed.
+  profile-guided-build:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup update stable --no-self-update
+      - name: Build with a profile
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          rustup component add llvm-tools
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = $IsWindows ? 'python' : 'python3'
+          & $python -B bench/pgo.py --target "$env:TARGET"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        shell: pwsh
 
   cargo-package-check:
     permissions:

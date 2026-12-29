@@ -41,8 +41,17 @@ jobs:
       - name: Test
         run: cargo +stable test --workspace --locked --release --target "$env:TARGET"
         shell: pwsh
-      - name: Build
-        run: cargo +stable build --locked --release --target "$env:TARGET" -p rustcue
+      # Replaces the program in target/ with one built from a profile. Fails unless the build that
+      # recorded the profile gives the same results. The script generates the training files.
+      - name: Build with a profile
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          rustup component add llvm-tools
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = $IsWindows ? 'python' : 'python3'
+          & $python -B bench/pgo.py --target "$env:TARGET"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         shell: pwsh
       - name: Package Unix binary
         if: runner.os == 'Linux' || runner.os == 'macOS'
