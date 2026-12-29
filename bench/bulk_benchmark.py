@@ -128,6 +128,9 @@ def find_tool(name, args, env):
             executable = candidate
         if executable is None:
             continue
+        # Windows runs batch files through cmd, which would read manifest paths as commands.
+        if Path(executable).suffix.lower() in (".bat", ".cmd"):
+            return {"status": "skipped", "reason": f"batch files are not supported: {executable}"}
         command = [str(Path(executable).resolve())]
         try:
             version = subprocess.run(
