@@ -3,6 +3,7 @@
 
 use clap::{Arg, ArgAction, Command, value_parser};
 use encoding_rs::Encoding;
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::result::Result;
 use std::str::FromStr;
@@ -113,6 +114,13 @@ pub enum Job {
     },
     Folder(PathBuf),
     ListTracks(PathBuf),
+    OutputDirectory {
+        reference: PathBuf,
+        inputs: Vec<PathBuf>,
+        out_dir: PathBuf,
+        batch: bool,
+    },
+    Manifest(PathBuf),
 }
 
 pub struct Arguments {
@@ -147,43 +155,98 @@ pub struct Arguments {
     pub max_offset_ms: Option<i64>,
 }
 
-pub fn command() -> Command {
-    Command::new(PKG_NAME.unwrap_or("rustcue"))
+fn command(out_dir: bool, new_mode: bool) -> Command {
+    let mut positional = vec!["reference-file", "incorrect-sub-file"];
+    if !out_dir {
+        positional.push("output-file-path");
+    }
+    let mut alternatives = vec!["folder", "list-tracks"];
+    if new_mode {
+        alternatives.push("manifest");
+    }
+    let input = Arg::new("incorrect-sub-file")
+        .value_parser(value_parser!(PathBuf))
+        .help("Subtitle file to fix")
+        .required_unless_present_any(alternatives.clone());
+    let mut cmd = Command::new(PKG_NAME.unwrap_or("rustcue"))
         .version(PKG_VERSION.unwrap_or("unknown (not compiled with cargo)"))
         .about(PKG_DESCRIPTION.unwrap_or("unknown (not compiled with cargo)"))
-        .arg(Arg::new("reference-file")
-            .value_parser(value_parser!(PathBuf))
-            .help("Video, audio, or correctly timed subtitle file")
-            .required_unless_present_any(["folder", "list-tracks"]))
-        .arg(Arg::new("incorrect-sub-file")
-            .value_parser(value_parser!(PathBuf))
-            .help("Subtitle file to fix")
-            .required_unless_present_any(["folder", "list-tracks"]))
-        .arg(Arg::new("output-file-path")
-            .value_parser(value_parser!(PathBuf))
-            .help("Path for the corrected subtitle file")
-            .required_unless_present_any(["folder", "list-tracks"]))
+        .arg(
+            Arg::new("reference-file")
+                .value_parser(value_parser!(PathBuf))
+                .help("Video, audio, or correctly timed subtitle file")
+                .required_unless_present_any(alternatives.clone()),
+        )
+        .arg(if out_dir {
+            input.num_args(1..).action(ArgAction::Append)
+        } else {
+            input
+        });
+    if !out_dir {
+        cmd = cmd.arg(
+            Arg::new("output-file-path")
+                .value_parser(value_parser!(PathBuf))
+                .help("Path for the corrected subtitle file")
+                .required_unless_present_any(alternatives),
+        );
+    }
+    if new_mode {
+        cmd = cmd
+            .arg(
+                Arg::new("out-dir")
+                    .long("out-dir")
+                    .value_name("DIR")
+                    .value_parser(value_parser!(PathBuf))
+                    .conflicts_with_all(["folder", "list-tracks", "manifest"])
+                    .help("Write corrected subtitles under their original names in an existing directory"),
+            )
+            .arg(
+                Arg::new("batch")
+                    .long("batch")
+                    .action(ArgAction::SetTrue)
+                    .conflicts_with_all(["single", "folder", "list-tracks"])
+                    .help("Force batch mode with --out-dir or --manifest"),
+            )
+            .arg(
+                Arg::new("single")
+                    .long("single")
+                    .action(ArgAction::SetTrue)
+                    .conflicts_with_all(["manifest", "folder", "list-tracks"])
+                    .help("Force single-file mode"),
+            )
+            .arg(
+                Arg::new("manifest")
+                    .long("manifest")
+                    .value_name("JSON")
+                    .value_parser(value_parser!(PathBuf))
+                    .requires("batch")
+                    .conflicts_with_all(["folder", "list-tracks"])
+                    .conflicts_with_all(positional.clone())
+                    .help("Read ordered reference, input and output triples from a JSON file"),
+            );
+    }
+    cmd
         .arg(Arg::new("folder")
             .short('f')
             .long("folder")
             .value_name("folder")
             .value_parser(value_parser!(PathBuf))
-            .conflicts_with_all(["reference-file", "incorrect-sub-file", "output-file-path"])
+            .conflicts_with_all(positional.clone())
             .help(format!("Fixes all subtitles in a folder (add --recursive for its subfolders). A subtitle is compared with the video of the same name; a language may follow the name, as in movie.en.srt. The previous version of every changed file is kept as movie.en.srt.bak. A file is left alone if every cue start and end would move by at most {} ms", rustcue::folder::ALIGNMENT_NOISE_MS)))
         .arg(Arg::new("recursive").long("recursive").action(ArgAction::SetTrue).requires("folder")
-            .conflicts_with_all(["reference-file", "incorrect-sub-file", "output-file-path", "list-tracks"])
+            .conflicts_with_all(positional.clone()).conflicts_with("list-tracks")
             .help("With --folder, also fix the subtitles in its subfolders. Videos and subtitles are only paired within the same folder"))
         .arg(Arg::new("list-tracks").long("list-tracks").value_name("VIDEO")
-            .value_parser(value_parser!(PathBuf)).conflicts_with_all(["folder", "reference-file", "incorrect-sub-file", "output-file-path"])
+            .value_parser(value_parser!(PathBuf)).conflicts_with("folder").conflicts_with_all(positional)
             .help("List embedded subtitle tracks and their absolute stream indices"))
         .arg(Arg::new("force-audio").long("force-audio").action(ArgAction::SetTrue).conflicts_with("subtitle-track")
             .help("Use audio instead of embedded subtitles. Requires an audio or video reference."))
         .arg(Arg::new("allow-low-confidence").long("allow-low-confidence").action(ArgAction::SetTrue).conflicts_with("folder")
-            .help("Write a low-confidence single-file result anyway, including when --max-offset is exceeded; existing output is replaced without a backup"))
+            .help("Write a low-confidence result anyway, including when --max-offset is exceeded"))
         .arg(Arg::new("subtitle-track").long("subtitle-track").value_name("STREAM").conflicts_with_all(["force-audio", "index"])
             .help("Use a specific embedded text subtitle by absolute FFprobe stream index"))
         .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).conflicts_with("folder")
-            .help("Emit a versioned JSON result for a single file or track list. Exit 1 if stdout delivery fails."))
+            .help("Emit a versioned JSON result for one file, a batch, or a track list. Exit 1 if stdout delivery fails."))
         .arg(Arg::new("dry-run").long("dry-run").action(ArgAction::SetTrue)
             .help("Calculate corrections without writing files"))
         .arg(Arg::new("timings").long("timings").action(ArgAction::SetTrue)
@@ -271,7 +334,7 @@ pub fn command() -> Command {
             .long("index")
             .value_name("STREAM")
         )
-        .after_help("Media references use a suitable embedded text subtitle by default, falling back to audio. --index selects audio; --force-audio restores audio-only selection. Low-confidence results exit 3 without writing; use --allow-low-confidence to write anyway. Folder mode skips low-confidence results. On Windows, replacement requires preserving the destination metadata. Timing jumps are reported for inspection. The '_' debug input extracts the selected reference; use --force-audio to see detected speech. Formats: SRT, ASS/SSA, VobSub IDX and MicroDVD SUB. Video and audio references require FFmpeg and FFprobe.")
+        .after_help("Batch usage:\n  rustcue REF --out-dir DIR INPUT [INPUT...]\n  rustcue REF --batch --out-dir DIR INPUT [INPUT...]\n  rustcue REF --single INPUT OUTPUT\n  rustcue REF --single --out-dir DIR INPUT\n  rustcue --batch --manifest JOBS.json\n\nWith --out-dir, two or more inputs select batch mode. --batch forces batch mode and --single requires exactly one input. Outputs must be new when using --out-dir or --manifest. Batch supports --dry-run and ordered --json results.\n\nMedia references use a suitable embedded text subtitle by default, falling back to audio. --index selects audio; --force-audio restores audio-only selection. Low-confidence results exit 3 without writing; use --allow-low-confidence to write anyway. Folder mode skips low-confidence results. On Windows, replacement requires preserving the destination metadata. Timing jumps are reported for inspection. The '_' debug input extracts the selected reference; use --force-audio to see detected speech. Formats: SRT, ASS/SSA, VobSub IDX and MicroDVD SUB. Video and audio references require FFmpeg and FFprobe.")
 }
 
 /// Shown instead of an error about missing arguments.
@@ -292,23 +355,78 @@ Fix all subtitles in a folder, with backups:
     rustcue --folder \"D:\\Shows\\Season 1\"
 
 {}\n",
-        command().render_help()
+        command(false, false).render_help()
     )
 }
 
 pub fn parse_args() -> anyhow::Result<(Job, Arguments)> {
-    let matches = command().try_get_matches()?;
+    let argv: Vec<_> = std::env::args_os().collect();
+    // Select the positional grammar before parsing, while leaving legacy Clap diagnostics intact.
+    let mut out_dir = false;
+    let mut new_mode = false;
+    for arg in argv.iter().skip(1).take_while(|arg| *arg != "--") {
+        let name = arg.as_encoded_bytes().split(|&byte| byte == b'=').next().unwrap();
+        out_dir |= name == b"--out-dir";
+        new_mode |= matches!(name, b"--batch" | b"--single" | b"--manifest" | b"--out-dir");
+    }
+    let mut cmd = command(out_dir, new_mode);
+    let matches = cmd.try_get_matches_from_mut(argv).map_err(|mut error| {
+        use clap::error::{ContextKind, ContextValue, ErrorKind};
+        if error.kind() == ErrorKind::UnknownArgument
+            && matches!(error.get(ContextKind::InvalidArg), Some(ContextValue::String(arg)) if !arg.starts_with('-'))
+        {
+            error.insert(
+                ContextKind::Suggested,
+                ContextValue::StyledStrs(vec![
+                    "for several subtitles, use: rustcue REF --out-dir DIR INPUT [INPUT...]".into(),
+                ]),
+            );
+        }
+        error
+    })?;
 
-    let job = match matches.get_one::<PathBuf>("list-tracks") {
-        Some(path) => Job::ListTracks(path.clone()),
-        None => match matches.get_one::<PathBuf>("folder") {
-            Some(folder) => Job::Folder(folder.clone()),
-            None => Job::SingleFile {
-                reference: matches.get_one::<PathBuf>("reference-file").unwrap().clone(),
+    let usage_error = |message| clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, message);
+    let job = if let Some(path) = matches.get_one::<PathBuf>("list-tracks") {
+        Job::ListTracks(path.clone())
+    } else if let Some(folder) = matches.get_one::<PathBuf>("folder") {
+        Job::Folder(folder.clone())
+    } else if new_mode && let Some(path) = matches.get_one::<PathBuf>("manifest") {
+        Job::Manifest(path.clone())
+    } else {
+        let reference = matches.get_one::<PathBuf>("reference-file").unwrap().clone();
+        if out_dir {
+            let inputs: Vec<_> = matches
+                .get_many::<PathBuf>("incorrect-sub-file")
+                .unwrap()
+                .cloned()
+                .collect();
+            if matches.get_flag("single") && inputs.len() != 1 {
+                return Err(usage_error("--single requires exactly one input").into());
+            }
+            if inputs
+                .iter()
+                .any(|input| input == OsStr::new("_") || input.file_name().is_none())
+            {
+                return Err(
+                    usage_error("--out-dir requires subtitle filenames; use REF _ OUTPUT for extraction").into(),
+                );
+            }
+            Job::OutputDirectory {
+                reference,
+                batch: matches.get_flag("batch") || inputs.len() > 1,
+                inputs,
+                out_dir: matches.get_one::<PathBuf>("out-dir").unwrap().clone(),
+            }
+        } else {
+            if new_mode && matches.get_flag("batch") {
+                return Err(usage_error("--batch requires --out-dir or --manifest").into());
+            }
+            Job::SingleFile {
+                reference,
                 incorrect: matches.get_one::<PathBuf>("incorrect-sub-file").unwrap().clone(),
                 output: matches.get_one::<PathBuf>("output-file-path").unwrap().clone(),
-            },
-        },
+            }
+        }
     };
 
     let interval: i64 = unpack_clap_number_i64(&matches, "interval")?;
@@ -401,12 +519,12 @@ mod tests {
     fn accepts_auto_encoding_label_in_any_case() {
         for label in ["auto", "AUTO", "Auto", " auto "] {
             let flag = format!("--encoding-inc={label}");
-            let matches = command()
+            let matches = command(false, false)
                 .try_get_matches_from(["rustcue", "--folder", ".", flag.as_str()])
                 .unwrap();
             assert!(get_encoding(&matches, "encoding-inc").unwrap().is_none(), "{label}");
         }
-        let matches = command()
+        let matches = command(false, false)
             .try_get_matches_from(["rustcue", "--folder", ".", "--encoding-inc=klingon"])
             .unwrap();
         assert!(get_encoding(&matches, "encoding-inc").is_err());
@@ -415,7 +533,7 @@ mod tests {
     #[test]
     fn converts_max_offset_seconds_to_milliseconds() {
         let with_flag = |flag: &str| {
-            command()
+            command(false, false)
                 .try_get_matches_from(["rustcue", "--folder", ".", format!("--max-offset={flag}").as_str()])
                 .unwrap()
         };
@@ -426,7 +544,9 @@ mod tests {
         assert!(max_offset_ms(&with_flag("nan")).is_err());
         assert!(max_offset_ms(&with_flag("inf")).is_err());
         assert!(max_offset_ms(&with_flag("soon")).is_err());
-        let without_flag = command().try_get_matches_from(["rustcue", "--folder", "."]).unwrap();
+        let without_flag = command(false, false)
+            .try_get_matches_from(["rustcue", "--folder", "."])
+            .unwrap();
         assert_eq!(max_offset_ms(&without_flag).unwrap(), None);
     }
 }

@@ -52,6 +52,16 @@ rustcue movie.mkv movie.srt movie.fixed.srt --subtitle-track 2
 
 Use an absolute stream index from `--list-tracks` with `--subtitle-track`. See [embedded references](docs/embedded.md) for the selection rules and limits.
 
+To sync several subtitles against the same reference, pass them with an existing output directory.
+
+```sh
+rustcue movie.mkv --out-dir fixed movie.en.srt movie.fr.srt --dry-run --json
+rustcue movie.mkv --out-dir fixed movie.en.srt movie.fr.srt
+rustcue --batch --manifest jobs.json --json
+```
+
+Each subtitle keeps its filename in `fixed`. Two or more inputs select batch mode automatically. Use `--batch` to get batch results for one input, or `--single` to require one input. A manifest lets you mix references and name each output. Batch jobs continue after individual failures and publish only to new destinations. See [manifest syntax and batch results](docs/integrations.md#batch-jobs).
+
 Preview a folder, then run it to apply the changes.
 
 ```sh

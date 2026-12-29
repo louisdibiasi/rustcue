@@ -11,6 +11,13 @@ use crate::single_file::Synchronized;
 #[error("low confidence alignment")]
 pub struct LowConfidence(pub serde_json::Value);
 
+#[derive(Debug, thiserror::Error)]
+#[error("{error:#}")]
+pub struct NewOutputFailure {
+    pub error: anyhow::Error,
+    pub result: serde_json::Value,
+}
+
 pub enum Payload {
     Json(serde_json::Value),
     Text(String),
@@ -62,6 +69,20 @@ pub fn json_error(error: &anyhow::Error, code: i32) -> serde_json::Value {
         "error": format!("{error:#}"),
         "exit_code": code,
     })
+}
+
+pub fn error_code(error: &anyhow::Error) -> i32 {
+    if error.is::<rustcue::video_decoder::MissingToolsError>() {
+        4
+    } else if error.is::<clap::Error>()
+        || error.is::<rustcue::errors::InputArgumentsError>()
+        || error.is::<rustcue::errors::InputArgumentsErrorKind>()
+        || error.is::<crate::batch::InvalidPlan>()
+    {
+        2
+    } else {
+        1
+    }
 }
 
 #[cfg(test)]

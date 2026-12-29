@@ -1,11 +1,13 @@
 //! Opening and validating the reference file for a single-file or folder sync.
 
-use std::path::Path;
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use rustcue::errors::InputFileErrorKind;
 use rustcue::{
-    InputFileHandler, ProgressInfo, SubtitleDiagnostic, SubtitleFileHandler, VideoFileHandler, is_subtitle_path,
-    video_decoder,
+    FpsReference, InputFileHandler, ProgressInfo, SubtitleDiagnostic, SubtitleFileHandler, VideoFileHandler,
+    is_subtitle_path, line_filter, timings_to_alg_timespans, video_decoder,
 };
 
 use crate::arguments::Arguments;
@@ -14,9 +16,43 @@ pub const MIN_SPEECH_MS: i64 = 500;
 
 pub struct PreparedReference {
     pub(super) file: InputFileHandler,
-    pub(super) description: String,
-    pub(super) warnings: Vec<String>,
+    pub(crate) description: String,
     pub(super) review_audio: Option<VideoFileHandler>,
+    path: PathBuf,
+    warnings: Vec<String>,
+    matched: OnceLock<MatchedReference>,
+}
+
+pub(super) struct MatchedReference {
+    pub mask: Vec<bool>,
+    pub spans: FpsReference<'static>,
+}
+
+impl PreparedReference {
+    pub(super) fn matched(&self, args: &Arguments) -> &MatchedReference {
+        self.matched.get_or_init(|| {
+            let mask = if args.match_all_lines {
+                vec![true; self.file.timespans().len()]
+            } else {
+                self.file.lines_to_match()
+            };
+            let spans = line_filter::select(self.file.timespans(), &mask);
+            let spans = FpsReference::new(
+                Cow::Owned(timings_to_alg_timespans(&spans, args.interval)),
+                args.interval,
+            );
+            MatchedReference { mask, spans }
+        })
+    }
+
+    pub(crate) fn warnings_for(&self, path: &Path) -> Vec<String> {
+        match &self.file {
+            InputFileHandler::Subtitle(file) if path.as_os_str() != self.path.as_os_str() => {
+                subtitle_diagnostics(file, path, "reference").collect()
+            }
+            _ => self.warnings.clone(),
+        }
+    }
 }
 
 pub fn prepare_reference_file(
@@ -63,6 +99,8 @@ pub fn prepare_reference_file(
                     file: InputFileHandler::Subtitle(Box::new(subtitles)),
                     description,
                     review_audio: None,
+                    path: path.to_path_buf(),
+                    matched: OnceLock::new(),
                 });
             }
             Err(error) if args.subtitle_track.is_some() => return Err(error),
@@ -137,6 +175,8 @@ pub fn prepare_reference_file(
         description,
         warnings,
         review_audio,
+        path: path.to_path_buf(),
+        matched: OnceLock::new(),
     })
 }
 
@@ -152,27 +192,33 @@ pub fn warn_about_guessed_encoding(path: &Path, subtitles: &SubtitleFileHandler,
 }
 
 pub(crate) fn emit_subtitle_diagnostics(subtitles: &SubtitleFileHandler, path: &Path, role: &str) -> Vec<String> {
-    subtitles
-        .diagnostics()
-        .iter()
-        .map(|issue| {
-            let message = match issue {
-                SubtitleDiagnostic::NumberedSrtTiming if role == "reference" => {
-                    "contains a timing line that could start a numbered cue missing from the reference timing."
-                }
-                SubtitleDiagnostic::NumberedSrtTiming => {
-                    "contains an ambiguous timing line after a number. Add a blank line if it begins a cue."
-                }
-                SubtitleDiagnostic::UnnumberedSrtTiming if role == "reference" => {
-                    "contains a timing line that could start an unnumbered cue missing from the reference timing."
-                }
-                SubtitleDiagnostic::UnnumberedSrtTiming => {
-                    "contains a timing line that could start an unnumbered cue. Check that all cues were retimed."
-                }
-            };
-            let warning = format!("{role} SRT dialogue {message} ({})", path.display());
+    subtitle_diagnostics(subtitles, path, role)
+        .inspect(|warning| {
             logln!("warn: {warning}");
-            warning
         })
         .collect()
+}
+
+fn subtitle_diagnostics<'a>(
+    subtitles: &'a SubtitleFileHandler,
+    path: &'a Path,
+    role: &'a str,
+) -> impl Iterator<Item = String> + 'a {
+    subtitles.diagnostics().iter().map(move |issue| {
+        let message = match issue {
+            SubtitleDiagnostic::NumberedSrtTiming if role == "reference" => {
+                "contains a timing line that could start a numbered cue missing from the reference timing."
+            }
+            SubtitleDiagnostic::NumberedSrtTiming => {
+                "contains an ambiguous timing line after a number. Add a blank line if it begins a cue."
+            }
+            SubtitleDiagnostic::UnnumberedSrtTiming if role == "reference" => {
+                "contains a timing line that could start an unnumbered cue missing from the reference timing."
+            }
+            SubtitleDiagnostic::UnnumberedSrtTiming => {
+                "contains a timing line that could start an unnumbered cue. Check that all cues were retimed."
+            }
+        };
+        format!("{role} SRT dialogue {message} ({})", path.display())
+    })
 }
