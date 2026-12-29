@@ -1,12 +1,14 @@
 use encoding_rs::Encoding;
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use rustcue_core::{TimeDelta as AlgTimeDelta, TimePoint as AlgTimePoint, TimeSpan as AlgTimeSpan};
+use std::borrow::Cow;
 use std::cmp::{max, min};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::result::Result;
+use std::sync::OnceLock;
 
 use errors::*;
 
@@ -145,6 +147,16 @@ pub fn read_file_to_bytes(path: &Path) -> std::result::Result<Vec<u8>, FileOpera
 }
 
 pub fn write_data_to_file(path: &Path, d: Vec<u8>) -> std::result::Result<(), FileOperationError> {
+    stage_output(path, d, true)
+}
+
+/// Publishes a new subtitle without replacing any existing directory entry.
+#[doc(hidden)]
+pub fn write_new_data_to_file(path: &Path, data: Vec<u8>) -> std::result::Result<(), FileOperationError> {
+    stage_output(path, data, false)
+}
+
+fn stage_output(path: &Path, d: Vec<u8>, replace: bool) -> std::result::Result<(), FileOperationError> {
     let write_error = |source| {
         FileOperationErrorKind::FileWrite {
             path: path.to_path_buf(),
@@ -161,6 +173,7 @@ pub fn write_data_to_file(path: &Path, d: Vec<u8>) -> std::result::Result<(), Fi
         .ok_or_else(|| write_error(std::io::Error::other("expected an output filename")))?;
     let output = parent.join(name);
     let existing = match std::fs::symlink_metadata(&output) {
+        Ok(_) if !replace => return Err(write_error(std::io::ErrorKind::AlreadyExists.into())),
         Ok(meta) if meta.is_file() && !meta.permissions().readonly() => Some(meta.permissions()),
         Ok(_) => {
             return Err(write_error(std::io::Error::other(
@@ -182,16 +195,49 @@ pub fn write_data_to_file(path: &Path, d: Vec<u8>) -> std::result::Result<(), Fi
         file.as_file().set_permissions(permissions).map_err(write_error)?;
     }
     file.as_file().sync_all().map_err(write_error)?;
-    publish_output(file, &output).map_err(write_error)
+    publish_output(file, &output, replace).map_err(write_error)
 }
 
-fn publish_output(file: tempfile::NamedTempFile, output: &Path) -> std::io::Result<()> {
+fn publish_output(file: tempfile::NamedTempFile, output: &Path, replace: bool) -> std::io::Result<()> {
     // An existing Windows destination must go through metadata-preserving replacement.
-    #[cfg(windows)]
-    let result = file.persist_noclobber(output);
-    #[cfg(not(windows))]
-    let result = file.persist(output);
+    let result = if replace && cfg!(not(windows)) {
+        file.persist(output)
+    } else {
+        file.persist_noclobber(output)
+    };
     result.map(drop).map_err(|error| error.error)
+}
+
+#[doc(hidden)]
+pub fn file_identity(path: &Path) -> std::io::Result<impl Eq + std::hash::Hash + use<>> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = File::options().access_mode(0).open(path)?;
+        windows_replace::identity(&file)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = path.metadata()?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    path.canonicalize()
+}
+
+#[test]
+fn batch_publication_does_not_replace_a_file_created_while_staging() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut stage = tempfile::NamedTempFile::new_in(scratch.path()).unwrap();
+    stage.write_all(b"corrected").unwrap();
+    let output = scratch.path().join("movie.srt");
+    std::fs::write(&output, b"concurrent save").unwrap();
+    assert_eq!(
+        publish_output(stage, &output, false).unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(std::fs::read(&output).unwrap(), b"concurrent save");
 }
 
 #[cfg(all(windows, test))]
@@ -202,7 +248,7 @@ fn new_output_does_not_overwrite_a_file_created_while_staging() {
     stage.write_all(b"corrected").unwrap();
     let output = scratch.path().join("movie.srt");
     std::fs::write(&output, b"concurrent save").unwrap();
-    let error = publish_output(stage, &output).unwrap_err();
+    let error = publish_output(stage, &output, true).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(&output).unwrap(), b"concurrent save");
     assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 1);
@@ -629,114 +675,153 @@ pub fn guess_fps_ratio(
     in_spans: &[AlgTimeSpan],
     ratios: &[f64],
     interval: i64,
-    mut progress_handler: impl rustcue_core::ProgressHandler,
+    progress_handler: impl rustcue_core::ProgressHandler,
 ) -> (Option<usize>, AlgTimeDelta) {
-    let ref_prepared = rustcue_core::prepare_spans(ref_spans);
-    let ref_prepared = ref_prepared.as_slice();
-    let overlap_prepared = |reference: &[AlgTimeSpan], input: &[AlgTimeSpan]| {
-        rustcue_core::align_nosplit_prepared(reference, input, rustcue_core::overlap_scoring)
-    };
-    let count = ref_spans.len().min(in_spans.len());
-    let score_for = |ticks| {
-        let duration = AlgTimeDelta::from_i64(ticks);
-        rustcue_core::overlap_scoring(duration, duration) * count as f64
-    };
+    FpsReference::new(Cow::Borrowed(ref_spans), interval).guess(in_spans, ratios, progress_handler)
+}
 
-    progress_handler.init(ratios.len() as i64 + 1);
-    let ((delta, score), scores) = std::thread::scope(|scope| {
-        let base_handle = scope.spawn(move || overlap_prepared(ref_prepared, in_spans));
-        let ratio_handles: Vec<_> = ratios
-            .iter()
-            .map(|&ratio| {
-                scope.spawn(move || {
-                    let stretched: Vec<_> = in_spans.iter().map(|ts| ts.scaled(ratio)).collect();
-                    overlap_prepared(ref_prepared, &stretched)
+/// Reference geometry reused across FPS guesses with the same interval.
+#[doc(hidden)]
+pub struct FpsReference<'a> {
+    spans: Cow<'a, [AlgTimeSpan]>,
+    interval: i64,
+    prepared: OnceLock<Vec<AlgTimeSpan>>,
+    starts: OnceLock<Vec<AlgTimeSpan>>,
+}
+
+impl<'a> FpsReference<'a> {
+    pub fn new(spans: Cow<'a, [AlgTimeSpan]>, interval: i64) -> Self {
+        Self {
+            spans,
+            interval,
+            prepared: OnceLock::new(),
+            starts: OnceLock::new(),
+        }
+    }
+
+    pub fn spans(&self) -> &[AlgTimeSpan] {
+        &self.spans
+    }
+
+    pub fn guess(
+        &self,
+        in_spans: &[AlgTimeSpan],
+        ratios: &[f64],
+        mut progress_handler: impl rustcue_core::ProgressHandler,
+    ) -> (Option<usize>, AlgTimeDelta) {
+        let ref_spans = self.spans();
+        let interval = self.interval;
+        let ref_prepared = self
+            .prepared
+            .get_or_init(|| rustcue_core::prepare_spans(ref_spans))
+            .as_slice();
+        let overlap_prepared = |reference: &[AlgTimeSpan], input: &[AlgTimeSpan]| {
+            rustcue_core::align_nosplit_prepared(reference, input, rustcue_core::overlap_scoring)
+        };
+        let count = ref_spans.len().min(in_spans.len());
+        let score_for = |ticks| {
+            let duration = AlgTimeDelta::from_i64(ticks);
+            rustcue_core::overlap_scoring(duration, duration) * count as f64
+        };
+
+        progress_handler.init(ratios.len() as i64 + 1);
+        let ((delta, score), scores) = std::thread::scope(|scope| {
+            let base_handle = scope.spawn(move || overlap_prepared(ref_prepared, in_spans));
+            let ratio_handles: Vec<_> = ratios
+                .iter()
+                .map(|&ratio| {
+                    scope.spawn(move || {
+                        let stretched: Vec<_> = in_spans.iter().map(|ts| ts.scaled(ratio)).collect();
+                        overlap_prepared(ref_prepared, &stretched)
+                    })
                 })
-            })
-            .collect();
-        let base = base_handle.join().expect("fps baseline worker panicked");
-        let scores: Vec<_> = ratio_handles
-            .into_iter()
-            .map(|h| h.join().expect("fps ratio worker panicked"))
-            .collect();
-        (base, scores)
-    });
-    for _ in 0..=ratios.len() {
-        progress_handler.inc();
-    }
-    progress_handler.finish();
-
-    let (mut best_ratio, mut best_delta, mut best_score) = (None, delta, score);
-    for (i, &(shift, candidate)) in scores.iter().enumerate() {
-        if candidate > best_score {
-            (best_ratio, best_delta, best_score) = (Some(i), shift, candidate);
+                .collect();
+            let base = base_handle.join().expect("fps baseline worker panicked");
+            let scores: Vec<_> = ratio_handles
+                .into_iter()
+                .map(|h| h.join().expect("fps ratio worker panicked"))
+                .collect();
+            (base, scores)
+        });
+        for _ in 0..=ratios.len() {
+            progress_handler.inc();
         }
-    }
+        progress_handler.finish();
 
-    // A stretch can add overlap just by lengthening cues. Allow for that and for rounding.
-    let margin = (best_score * 0.005).max(score_for(1));
-    let full_cue_win = best_score - score > margin;
-    let mut selected = if full_cue_win {
-        (best_ratio, best_delta)
-    } else {
-        (None, delta)
-    };
+        let (mut best_ratio, mut best_delta, mut best_score) = (None, delta, score);
+        for (i, &(shift, candidate)) in scores.iter().enumerate() {
+            if candidate > best_score {
+                (best_ratio, best_delta, best_score) = (Some(i), shift, candidate);
+            }
+        }
 
-    // Full cues can fit within longer speech spans at several different rates. Compare their
-    // starts in fixed-length windows so scaling alone cannot increase the overlap.
-    if count < 3 || interval > 10 {
-        return selected;
-    }
-    let width = 80 / interval;
-    let min_win = score_for((10 + interval - 1) / interval);
-    let min_overlap = best_score - margin.max(min_win);
-    let candidates: Vec<_> = scores
-        .iter()
-        .enumerate()
-        .filter(|&(_, &(_, candidate))| candidate >= min_overlap)
-        .collect();
-    if candidates.len() <= usize::from(full_cue_win) {
-        return selected;
-    }
+        // A stretch can add overlap just by lengthening cues. Allow for that and for rounding.
+        let margin = (best_score * 0.005).max(score_for(1));
+        let full_cue_win = best_score - score > margin;
+        let mut selected = if full_cue_win {
+            (best_ratio, best_delta)
+        } else {
+            (None, delta)
+        };
 
-    let ceiling = score_for(width);
-    let starts = |spans: &[AlgTimeSpan], ratio: f64| -> Vec<_> {
-        spans
+        // Full cues can fit within longer speech spans at several different rates. Compare their
+        // starts in fixed-length windows so scaling alone cannot increase the overlap.
+        if count < 3 || interval > 10 {
+            return selected;
+        }
+        let width = 80 / interval;
+        let min_win = score_for((10 + interval - 1) / interval);
+        let min_overlap = best_score - margin.max(min_win);
+        let candidates: Vec<_> = scores
             .iter()
-            .map(|span| {
-                let start = span.scaled(ratio).start;
-                AlgTimeSpan::new(start, start + AlgTimeDelta::from_i64(width))
-            })
-            .collect()
-    };
-    let ref_starts = rustcue_core::prepare_spans(&starts(ref_spans, 1.));
-    let ref_starts = ref_starts.as_slice();
-    let start_score = |ratio| overlap_prepared(ref_starts, &starts(in_spans, ratio)).1;
-    let baseline_ratio = selected.0.map_or(1., |i| ratios[i]);
-    let (baseline_start_score, candidate_scores) = std::thread::scope(|scope| {
-        let base_handle = scope.spawn(move || start_score(baseline_ratio));
-        let handles: Vec<_> = candidates
-            .iter()
-            .map(|&(i, _)| scope.spawn(move || start_score(ratios[i])))
+            .enumerate()
+            .filter(|&(_, &(_, candidate))| candidate >= min_overlap)
             .collect();
-        let base = base_handle.join().expect("fps start baseline worker panicked");
-        let list: Vec<_> = handles
-            .into_iter()
-            .map(|h| h.join().expect("fps start ratio worker panicked"))
-            .collect();
-        (base, list)
-    });
-    let mut best = baseline_start_score + min_win;
-    for (&(i, &(shift, _)), candidate) in candidates.iter().zip(candidate_scores) {
-        if best >= ceiling {
-            break;
+        if candidates.len() <= usize::from(full_cue_win) {
+            return selected;
         }
-        if candidate > best && candidate >= ceiling - min_win {
-            best = candidate;
-            selected = (Some(i), shift);
+
+        let ceiling = score_for(width);
+        let starts = |spans: &[AlgTimeSpan], ratio: f64| -> Vec<_> {
+            spans
+                .iter()
+                .map(|span| {
+                    let start = span.scaled(ratio).start;
+                    AlgTimeSpan::new(start, start + AlgTimeDelta::from_i64(width))
+                })
+                .collect()
+        };
+        let ref_starts = self
+            .starts
+            .get_or_init(|| rustcue_core::prepare_spans(&starts(ref_spans, 1.)))
+            .as_slice();
+        let start_score = |ratio| overlap_prepared(ref_starts, &starts(in_spans, ratio)).1;
+        let baseline_ratio = selected.0.map_or(1., |i| ratios[i]);
+        let (baseline_start_score, candidate_scores) = std::thread::scope(|scope| {
+            let base_handle = scope.spawn(move || start_score(baseline_ratio));
+            let handles: Vec<_> = candidates
+                .iter()
+                .map(|&(i, _)| scope.spawn(move || start_score(ratios[i])))
+                .collect();
+            let base = base_handle.join().expect("fps start baseline worker panicked");
+            let list: Vec<_> = handles
+                .into_iter()
+                .map(|h| h.join().expect("fps start ratio worker panicked"))
+                .collect();
+            (base, list)
+        });
+        let mut best = baseline_start_score + min_win;
+        for (&(i, &(shift, _)), candidate) in candidates.iter().zip(candidate_scores) {
+            if best >= ceiling {
+                break;
+            }
+            if candidate > best && candidate >= ceiling - min_win {
+                best = candidate;
+                selected = (Some(i), shift);
+            }
         }
+        selected
     }
-    selected
 }
 
 /// Write diagnostics without changing the operation's outcome if stderr is closed.

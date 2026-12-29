@@ -26,6 +26,7 @@ macro_rules! logln {
 
 mod arguments;
 mod audio_alignment;
+mod batch;
 mod console;
 mod embedded;
 mod output;
@@ -38,21 +39,29 @@ use rustcue::folder::{Correction, Outcome};
 use rustcue::{SubtitleFileHandler, print_error_chain};
 
 use crate::arguments::{Job, parse_args, usage};
-use crate::output::{LowConfidence, Payload, json_error};
+use crate::output::{LowConfidence, Payload, error_code, json_error};
 use crate::single_file::{prepare_reference_file, synchronize, warn_about_guessed_encoding};
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////
 
-fn run() -> anyhow::Result<Option<Payload>> {
+fn run() -> anyhow::Result<(i32, Option<Payload>)> {
     let (job, args) = parse_args()?;
     match job {
         Job::SingleFile {
             reference,
             incorrect,
             output,
-        } => single_file::sync_file(&reference, &incorrect, &output, &args).map(|result| result.map(Payload::Json)),
-        Job::Folder(folder) => sync_folder(&folder, &args).map(|()| None),
-        Job::ListTracks(path) => embedded::list(&path, args.json),
+        } => single_file::sync_file(&reference, &incorrect, &output, None, &args)
+            .map(|result| (0, result.map(Payload::Json))),
+        Job::Folder(folder) => sync_folder(&folder, &args).map(|()| (0, None)),
+        Job::ListTracks(path) => embedded::list(&path, args.json).map(|payload| (0, payload)),
+        Job::OutputDirectory {
+            reference,
+            inputs,
+            out_dir,
+            batch,
+        } => batch::run_list(&reference, inputs, &out_dir, batch, &args),
+        Job::Manifest(path) => batch::run_manifest(&path, &args),
     }
 }
 
@@ -139,7 +148,7 @@ fn sync_folder(folder: &Path, args: &crate::arguments::Arguments) -> anyhow::Res
 fn exit_result() -> (i32, Option<Payload>) {
     let json_mode = std::env::args_os().any(|arg| arg == "--json");
     let error = match run() {
-        Ok(result) => return (0, result),
+        Ok(result) => return result,
         Err(error) => error,
     };
     if let Some(low) = error.downcast_ref::<LowConfidence>() {
@@ -153,16 +162,7 @@ fn exit_result() -> (i32, Option<Payload>) {
     {
         return (0, Some(Payload::Text(clap_error.to_string())));
     }
-    let code = if error.is::<rustcue::video_decoder::MissingToolsError>() {
-        4
-    } else if error.is::<clap::Error>()
-        || error.is::<rustcue::errors::InputArgumentsError>()
-        || error.is::<rustcue::errors::InputArgumentsErrorKind>()
-    {
-        2
-    } else {
-        1
-    };
+    let code = error_code(&error);
     let payload = json_mode.then(|| Payload::Json(json_error(&error, code)));
     print_error_chain(error);
     (code, payload)

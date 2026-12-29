@@ -17,13 +17,13 @@ use rustcue_core::{TimeDelta as AlgTimeDelta, TimeSpan as AlgTimeSpan, align, al
 use rustcue::errors::{TopLevelErrorKind, subparse_error};
 use rustcue::{
     InputFileHandler, NoProgressInfo, ProgressInfo, SubtitleFileHandler, VideoFileHandler, alg_delta_to_delta,
-    alg_deltas_to_timing_deltas, folder, get_subtitle_delta_groups, guess_fps_ratio, line_filter, lowercase_extension,
-    timing_to_alg_timepoint, timings_to_alg_timespans, video_decoder, write_data_to_file,
+    alg_deltas_to_timing_deltas, folder, get_subtitle_delta_groups, line_filter, lowercase_extension,
+    timing_to_alg_timepoint, timings_to_alg_timespans, video_decoder, write_data_to_file, write_new_data_to_file,
 };
 
 use crate::arguments::Arguments;
 use crate::audio_alignment::robust_splits;
-use crate::output::{LowConfidence, json_result};
+use crate::output::{LowConfidence, NewOutputFailure, json_result};
 
 use fitting::{fit_media_timing, has_splits, has_supported_splits, speech_overlap};
 pub(crate) use reference::emit_subtitle_diagnostics;
@@ -34,6 +34,7 @@ pub fn sync_file(
     reference_file_path: &Path,
     incorrect_file_path: &Path,
     output_file_path: &Path,
+    new_output: Option<&Path>,
     args: &Arguments,
 ) -> anyhow::Result<Option<serde_json::Value>> {
     let total_start = Instant::now();
@@ -69,16 +70,39 @@ pub fn sync_file(
         return Ok(None);
     }
 
-    // open incorrect file before reference file before so that incorrect-file-not-found-errors are not displayed after the long audio extraction
+    // Report input errors before starting potentially expensive audio extraction.
+    let input = load_input(incorrect_file_path, output_file_path, args)?;
+    let (reference, durations) = prepare_timed_reference(reference_file_path, args);
+    finish_file(
+        reference_file_path,
+        &reference?,
+        input,
+        new_output,
+        args,
+        durations,
+        total_start,
+    )
+    .map(|result| args.json.then_some(result))
+}
+
+pub(crate) struct LoadedInput<'a> {
+    path: &'a Path,
+    output: &'a Path,
+    file: SubtitleFileHandler,
+    warnings: Vec<String>,
+    duration: Duration,
+}
+
+pub(crate) fn load_input<'a>(
+    incorrect_file_path: &'a Path,
+    output_file_path: &'a Path,
+    args: &Arguments,
+) -> anyhow::Result<LoadedInput<'a>> {
     let parse_inc_start = Instant::now();
     let inc_file = SubtitleFileHandler::open_sub_file(incorrect_file_path, args.encoding_inc, args.sub_fps_inc)?;
     let parse_inc_dur = parse_inc_start.elapsed();
     warn_about_guessed_encoding(incorrect_file_path, &inc_file, "encoding-inc");
     let input_warnings = emit_subtitle_diagnostics(&inc_file, incorrect_file_path, "input");
-    let input_encoding = inc_file
-        .guessed_encoding()
-        .map(|encoding| format!("guessed input encoding: {encoding}"));
-
     anyhow::ensure!(
         inc_file.can_retime(),
         "cannot retime a binary VobSub .sub file; use its matching .idx file"
@@ -98,36 +122,81 @@ pub fn sync_file(
         .into());
     }
 
-    let mut decode_timings = args.timings.then(video_decoder::DecodeTimings::default);
+    Ok(LoadedInput {
+        path: incorrect_file_path,
+        output: output_file_path,
+        file: inc_file,
+        warnings: input_warnings,
+        duration: parse_inc_dur,
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct ReferenceTimings {
+    prepare: Duration,
+    decode: video_decoder::DecodeTimings,
+}
+
+pub(crate) fn prepare_timed_reference(
+    path: &Path,
+    args: &Arguments,
+) -> (anyhow::Result<PreparedReference>, ReferenceTimings) {
+    let mut timings = ReferenceTimings::default();
     let ref_start = Instant::now();
-    let ref_file = prepare_reference_file(reference_file_path, args, decode_timings.as_mut(), true)?;
-    let ref_total_dur = ref_start.elapsed();
+    let reference = prepare_reference_file(path, args, args.timings.then_some(&mut timings.decode), true);
+    timings.prepare = ref_start.elapsed();
+    (reference, timings)
+}
+
+pub(crate) fn finish_file(
+    reference_file_path: &Path,
+    ref_file: &PreparedReference,
+    input: LoadedInput<'_>,
+    new_output: Option<&Path>,
+    args: &Arguments,
+    reference_timings: ReferenceTimings,
+    total_start: Instant,
+) -> anyhow::Result<serde_json::Value> {
+    let input_encoding = input
+        .file
+        .guessed_encoding()
+        .map(|encoding| format!("guessed input encoding: {encoding}"));
     let reference_encoding = match &ref_file.file {
         InputFileHandler::Subtitle(subtitles) => subtitles
             .guessed_encoding()
             .map(|encoding| format!("guessed reference encoding: {encoding}")),
         InputFileHandler::Video(_) => None,
     };
-    let mut synchronized = synchronize(reference_file_path, &ref_file, incorrect_file_path, inc_file, args)?;
-    synchronized.warnings.extend(input_warnings);
-    synchronized.warnings.extend(ref_file.warnings.iter().cloned());
+    let mut synchronized = synchronize(reference_file_path, ref_file, input.path, input.file, args)?;
+    synchronized.warnings.extend(input.warnings);
+    synchronized.warnings.extend(ref_file.warnings_for(reference_file_path));
     synchronized.warnings.extend(input_encoding);
     synchronized.warnings.extend(reference_encoding);
     let write_start = Instant::now();
     let blocked = !args.allow_low_confidence && synchronized.review.is_some();
     let written = !args.dry_run && !blocked;
-    let result = json_result(&synchronized, args, output_file_path, written, &ref_file.description);
+    let result = json_result(&synchronized, args, input.output, written, &ref_file.description);
     if written {
-        write_data_to_file(output_file_path, synchronized.data)?;
+        if let Some(path) = new_output {
+            if let Err(error) = write_new_data_to_file(path, synchronized.data) {
+                return Err(NewOutputFailure {
+                    error: error.into(),
+                    result,
+                }
+                .into());
+            }
+        } else {
+            write_data_to_file(input.output, synchronized.data)?;
+        }
     }
     let write_dur = write_start.elapsed();
     if args.timings {
-        let dt = decode_timings.unwrap_or_default();
+        let dt = reference_timings.decode;
         let fmt = |d: Duration| format!("{:.2}ms", d.as_secs_f64() * 1000.0);
         logln!(
             "timing: parse_inc={} ref_total={} ffprobe={} ffmpeg_read={} vad={} ffmpeg_wait={} fps_guess={} align={} align_retry={} retime={} write={} total={}",
-            fmt(parse_inc_dur),
-            fmt(ref_total_dur),
+            fmt(input.duration),
+            fmt(reference_timings.prepare),
             fmt(dt.ffprobe),
             fmt(dt.ffmpeg_read),
             fmt(dt.decode_and_vad),
@@ -146,7 +215,7 @@ pub fn sync_file(
         }
         return Err(LowConfidence(result).into());
     }
-    Ok(args.json.then_some(result))
+    Ok(result)
 }
 
 #[derive(Default)]
@@ -185,15 +254,13 @@ pub fn synchronize(
         incorrect_file_path.display()
     );
 
-    let (inc_mask, ref_mask) = if args.match_all_lines {
-        (
-            vec![true; inc_file.timespans().len()],
-            vec![true; ref_file.timespans().len()],
-        )
+    let inc_mask = if args.match_all_lines {
+        vec![true; inc_file.timespans().len()]
     } else {
-        (inc_file.lines_to_match().to_vec(), ref_file.lines_to_match())
+        inc_file.lines_to_match().to_vec()
     };
-    for (name, mask) in [("reference", &ref_mask), ("incorrect", &inc_mask)] {
+    let matched = reference.matched(args);
+    for (name, mask) in [("reference", &matched.mask), ("incorrect", &inc_mask)] {
         let ignored = mask.iter().filter(|&&matched| !matched).count();
         if ignored > 0 {
             logln!(
@@ -207,11 +274,10 @@ pub fn synchronize(
     }
 
     let inc_matched_timespans = line_filter::select(inc_file.timespans(), &inc_mask);
-    let ref_matched_timespans = line_filter::select(ref_file.timespans(), &ref_mask);
     let inc_aligner_timespans: Vec<AlgTimeSpan> = timings_to_alg_timespans(&inc_matched_timespans, args.interval);
-    let ref_aligner_timespans: Vec<AlgTimeSpan> = timings_to_alg_timespans(&ref_matched_timespans, args.interval);
+    let ref_aligner_timespans = matched.spans.spans();
     anyhow::ensure!(
-        [&inc_aligner_timespans, &ref_aligner_timespans]
+        [inc_aligner_timespans.as_slice(), ref_aligner_timespans]
             .into_iter()
             .all(|spans| spans.iter().any(|span| span.start < span.end)),
         "no usable cue durations for matching; check the input or use a smaller --interval"
@@ -224,11 +290,9 @@ pub fn synchronize(
     let mut ratio_index = None;
     if args.guess_fps_ratio {
         let fps_start = Instant::now();
-        (ratio_index, _) = guess_fps_ratio(
-            &ref_aligner_timespans,
+        (ratio_index, _) = matched.spans.guess(
             &inc_aligner_timespans,
             &ratios,
-            args.interval,
             ProgressInfo::new(1, Some("Guessing framerate ratio...".to_string())),
         );
         sync_timings.fps_guess = fps_start.elapsed();
@@ -254,7 +318,7 @@ pub fn synchronize(
     let align_start = Instant::now();
     let mut alg_deltas = if args.no_split_mode {
         let (offset, _) = align_nosplit(
-            &ref_aligner_timespans,
+            ref_aligner_timespans,
             input,
             standard_scoring,
             ProgressInfo::new(1, Some(align_start_msg)),
@@ -262,7 +326,7 @@ pub fn synchronize(
         vec![offset; input.len()]
     } else if matches!(ref_file, InputFileHandler::Video(_)) {
         let (deltas, score) = fit_media_timing(
-            &ref_aligner_timespans,
+            ref_aligner_timespans,
             input,
             audio_end,
             args,
@@ -272,7 +336,7 @@ pub fn synchronize(
             // The rate guess assumes one global offset. A timing jump can look like drift
             // under that assumption, so also test the original rate with splits allowed.
             let (original_deltas, original_score) = fit_media_timing(
-                &ref_aligner_timespans,
+                ref_aligner_timespans,
                 &inc_aligner_timespans,
                 audio_end,
                 args,
@@ -282,8 +346,8 @@ pub fn synchronize(
             // favor a simpler result even when that result leaves more dialogue unsupported.
             if original_score >= score
                 && has_supported_splits(&inc_aligner_timespans, &original_deltas)
-                && speech_overlap(&ref_aligner_timespans, &inc_aligner_timespans, &original_deltas)
-                    >= speech_overlap(&ref_aligner_timespans, input, &deltas)
+                && speech_overlap(ref_aligner_timespans, &inc_aligner_timespans, &original_deltas)
+                    >= speech_overlap(ref_aligner_timespans, input, &deltas)
             {
                 ratio_index = None;
                 original_deltas
@@ -295,7 +359,7 @@ pub fn synchronize(
         }
     } else {
         align(
-            &ref_aligner_timespans,
+            ref_aligner_timespans,
             input,
             args.split_penalty,
             args.speed_optimization,
@@ -314,7 +378,7 @@ pub fn synchronize(
         robust_splits(speech, final_input, args.interval, args.split_penalty, seed)
     };
     if matches!(ref_file, InputFileHandler::Video(_)) && !args.no_split_mode {
-        alg_deltas = refine_splits(&ref_aligner_timespans, &alg_deltas);
+        alg_deltas = refine_splits(ref_aligner_timespans, &alg_deltas);
     }
     sync_timings.align = align_start.elapsed();
     let all_spans: Vec<AlgTimeSpan> = timings_to_alg_timespans(inc_file.timespans(), args.interval)
@@ -346,11 +410,11 @@ pub fn synchronize(
             if speech.iter().any(|span| span.start() < span.end()) {
                 let (retry, _) = fit_media_timing(&speech, final_input, audio_end, args, NoProgressInfo {});
                 let retry = refine_splits(&speech, &retry);
-                let initial_overlap = speech_overlap(&ref_aligner_timespans, final_input, &alg_deltas).as_i64();
-                let retry_overlap = speech_overlap(&ref_aligner_timespans, final_input, &retry).as_i64();
+                let initial_overlap = speech_overlap(ref_aligner_timespans, final_input, &alg_deltas).as_i64();
+                let retry_overlap = speech_overlap(ref_aligner_timespans, final_input, &retry).as_i64();
                 if retry_overlap * 10 >= initial_overlap * 9
                     && alignment_review(&speech, final_input, &retry, args.interval).is_none()
-                    && alignment_review(&ref_aligner_timespans, final_input, &retry, args.interval).is_none()
+                    && alignment_review(ref_aligner_timespans, final_input, &retry, args.interval).is_none()
                     && !reorders_cues(&retry)
                 {
                     alg_deltas = retry;
@@ -398,10 +462,10 @@ pub fn synchronize(
                 });
             (fit, None, true)
         } else {
-            let fit = alignment_review(&ref_aligner_timespans, final_input, &matched_deltas, args.interval)
+            let fit = alignment_review(ref_aligner_timespans, final_input, &matched_deltas, args.interval)
                 .or_else(|| reorders_cues(&matched_deltas).then_some("timing jumps put cues out of order"));
             let fallback = fit.is_none()
-                && leaves_gap_over_reference_speech(&ref_aligner_timespans, &all_spans, &alg_deltas, args.interval);
+                && leaves_gap_over_reference_speech(ref_aligner_timespans, &all_spans, &alg_deltas, args.interval);
             (
                 fit,
                 fallback.then_some("the corrected timings leave a gap over reference speech"),

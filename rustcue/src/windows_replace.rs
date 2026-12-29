@@ -122,13 +122,13 @@ fn volume_capabilities(file: &File) -> io::Result<u32> {
     Ok(response[0])
 }
 
-#[derive(PartialEq, Eq)]
-enum Identity {
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) enum Identity {
     Extended(u64, [u8; 16]),
     Legacy(u32, u32, u32),
 }
 
-fn identity(file: &File) -> io::Result<Identity> {
+pub(crate) fn identity(file: &File) -> io::Result<Identity> {
     match get_info::<FILE_ID_INFO>(file, FileIdInfo) {
         Ok(info) if info.FileId.Identifier != [0; 16] => {
             Ok(Identity::Extended(info.VolumeSerialNumber, info.FileId.Identifier))

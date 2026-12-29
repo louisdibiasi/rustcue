@@ -8,7 +8,7 @@ These commands were exercised with the repository's `test_data/rename-baseline` 
 rustcue test_data/rename-baseline/reference.srt test_data/rename-baseline/offset.srt output.srt --json --dry-run --no-split -g
 ```
 
-Use `--dry-run` to calculate without writing. It also works with `--folder`, reporting files that would change without creating backups. Preview cannot guarantee later writes will succeed. `--json` supports single-file jobs and `--list-tracks` only, and cannot be combined with `--folder` or the `_` debug extraction mode. Normal operation and progress go to stderr; stdout contains one JSON object with `--json` (help and version are exceptions). A process killed or failing before startup may produce no JSON.
+Use `--dry-run` to calculate without writing. It also works with `--folder`, reporting files that would change without creating backups. Preview cannot guarantee later writes will succeed. `--json` supports single-file jobs, batch jobs and `--list-tracks`. It is unavailable with `--folder` and the `_` extraction mode. Progress goes to stderr. With `--json`, stdout contains one JSON object, except when you ask for help or the version. A process killed or failing before startup may produce no JSON.
 
 ## JSON schema 1
 
@@ -23,6 +23,36 @@ A handled error contains `schema_version`, `status: "error"`, `exit_code`, and `
 If stdout cannot deliver a required result, rustcue exits 1. A file write may already have completed. In that case rustcue reports the completed write on stderr when available. A closed stderr pipe leaves the operation's result intact.
 
 On Windows, replacement preserves the destination's owner, group, DACL, supported DOS flags and named data streams. Folder mode also keeps the original file as its backup. Rustcue refuses replacement if it cannot preserve required metadata or encounters unsupported file attributes such as encryption. Windows rename sets Archive, so rustcue also refuses to replace an existing file whose Archive flag is cleared. SACL auditing and hardlink identity are outside the preservation contract. Rustcue checks destination identity before replacing it. A concurrent program can still change the destination name between that check and the single-file rename, especially on filesystems that require closing the destination handle first.
+
+## Batch jobs
+
+```text
+rustcue REF --out-dir DIR INPUT [INPUT...] [options]
+rustcue REF --batch --out-dir DIR INPUT [INPUT...]
+rustcue REF --single --out-dir DIR INPUT
+rustcue REF --single INPUT OUTPUT
+rustcue --batch --manifest jobs.json [options]
+```
+
+`--out-dir` uses each input's basename and extension. Create the destination directory before running the command. One input selects the single-file schema, and two or more inputs select the batch schema. `--batch` forces batch even for one input. `--single` requires one input and accepts the three-positional form. Quote paths containing spaces and put `--` before input names starting with a hyphen. The shell handles any wildcard expansion.
+
+A UTF-8 manifest has `schema_version: 1` and a nonempty ordered `jobs` array. Relative paths are resolved from the manifest's directory. Options such as `--max-offset`, `--subtitle-track`, and `--dry-run` apply to every job.
+
+```json
+{
+  "schema_version": 1,
+  "jobs": [
+    {"reference": "episode-1.mkv", "input": "episode-1.en.srt", "output": "fixed/episode-1.en.srt"},
+    {"reference": "episode-2.mkv", "input": "episode-2.en.srt", "output": "fixed/episode-2.en.srt"}
+  ]
+}
+```
+
+Outputs must be new with `--out-dir` or `--manifest`. Duplicate destinations and destinations that alias an input or reference invalidate the plan before any alignment or write. Existing destinations and per-file I/O errors fail those jobs. rustcue publishes each successful output without replacing any file that appears at its destination during the run. Batch prepares a shared reference once and works through one reference group at a time. The final per-file results follow input or manifest order. Batch and output-directory modes are incompatible with `--folder`, `--list-tracks`, and reference extraction.
+
+Batch JSON has `schema_version: 1`, `status: "batch"`, `dry_run`, `written` (true if any file was written), `exit_code`, `summary`, and `files`. The summary counts `total`, `written`, `dry_run`, `needs_review`, and `error`. Each file has a zero-based `index`, `reference_path`, `input_path`, `output_path`, `status`, `exit_code`, `written`, and `warnings`. Completed calculations include the single-file correction fields. Runtime failures include `error`. A low-confidence override keeps the low confidence and warnings. A dry run keeps the per-file refusal codes and writes no files.
+
+The batch exit code is 0 if every job completed. For mixed results it uses precedence 4 (missing FFmpeg or FFprobe), 1 (runtime failure), then 3 (low-confidence refusal). The CLI returns 2 for invalid syntax or plans and uses the standard error object with `--json`. A stdout delivery failure returns 1, even when files were written.
 
 ## Calling from a media server
 
