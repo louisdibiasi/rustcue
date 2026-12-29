@@ -406,6 +406,7 @@ fn move_noreplace(source: &Path, destination: &Path) -> io::Result<()> {
     }
     let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
     let destination: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: both pointers are NUL-terminated buffers that outlive the call.
     if unsafe { MoveFileW(source.as_ptr(), destination.as_ptr()) } == 0 {
         Err(io::Error::last_os_error())
     } else {

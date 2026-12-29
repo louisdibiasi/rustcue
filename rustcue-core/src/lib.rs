@@ -150,6 +150,11 @@ pub fn try_align_nosplit(
 }
 
 /// Like `align_nosplit`, reusing an already prepared (sorted, non-overlapping, non-zero) reference slice.
+///
+/// # Panics
+///
+/// Panics on a time range this crate cannot represent: a single span longer than `u32::MAX` time
+/// units, or times so far apart that their offsets overflow `i64`.
 pub fn align_nosplit_prepared(
     ref_prepared: &[TimeSpan],
     list: &[TimeSpan],
@@ -189,6 +194,11 @@ pub fn prepare_spans(spans: &[TimeSpan]) -> Vec<TimeSpan> {
 /// will have greatly degraded. It is recommended to supply a value around `3`.
 ///
 /// Use `standard_scoring` as score function if no fine tuning is required.
+///
+/// # Panics
+///
+/// Panics on a time range this crate cannot represent: a single span longer than `u32::MAX` time
+/// units, or times so far apart that their offsets overflow `i64`.
 pub fn align(
     reference: &[TimeSpan],
     list: &[TimeSpan],
