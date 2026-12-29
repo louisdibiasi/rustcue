@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::define_error;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodecType {
     Audio,
     Video,
@@ -32,7 +32,7 @@ impl<'de> Deserialize<'de> for CodecType {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct Stream {
     pub index: usize,
     pub channels: Option<usize>,
@@ -45,7 +45,7 @@ struct Stream {
     tags: AudioTags,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 struct Disposition {
     default: u8,
@@ -54,7 +54,7 @@ struct Disposition {
     descriptions: u8,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 struct AudioTags {
     #[serde(alias = "TITLE")]
     title: Option<String>,
@@ -100,16 +100,36 @@ fn select_audio(streams: &[Stream], index: Option<usize>) -> Option<&Stream> {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct Format {
     pub duration: Option<String>,
 }
 
 /// Metadata associated with a video.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct Metadata {
     streams: Vec<Stream>,
     format: Option<Format>,
+}
+
+/// What ffprobe reports about the audio of a file, for decoding it without starting ffprobe again.
+#[derive(Debug)]
+pub struct MediaProbe(Metadata);
+
+impl MediaProbe {
+    /// The `-show_entries` that `from_json` needs.
+    pub const ENTRIES: [&'static str; 4] = [
+        "format=duration",
+        "stream=index,channels,duration,codec_type",
+        "stream_disposition=default,comment,visual_impaired,descriptions",
+        "stream_tags=title",
+    ];
+
+    /// Returns `None` if the output does not have the expected form. The decoder then has to run
+    /// ffprobe itself, which also gives the exact error.
+    pub fn from_json(json: &[u8]) -> Option<Self> {
+        serde_json::from_slice(json).ok().map(Self)
+    }
 }
 
 define_error!(DecoderError, DecoderErrorKind);
@@ -352,8 +372,20 @@ impl VideoDecoderFFmpegBinary {
         file_path: impl AsRef<Path>,
         audio_index: Option<usize>,
         receiver: impl super::AudioReceiver<Output = T>,
+        progress_handler: impl super::ProgressHandler,
+        timings: Option<&mut super::DecodeTimings>,
+    ) -> Result<T, DecoderError> {
+        Self::decode_probed(file_path, audio_index, receiver, progress_handler, timings, None)
+    }
+
+    /// Like `decode_with_timings`, but only starts ffprobe if `probe` is `None`.
+    pub(crate) fn decode_probed<T>(
+        file_path: impl AsRef<Path>,
+        audio_index: Option<usize>,
+        receiver: impl super::AudioReceiver<Output = T>,
         mut progress_handler: impl super::ProgressHandler,
         mut timings: Option<&mut super::DecodeTimings>,
+        probe: Option<&MediaProbe>,
     ) -> Result<T, DecoderError> {
         let file_path_buf = file_path
             .as_ref()
@@ -363,32 +395,10 @@ impl VideoDecoderFFmpegBinary {
             return Err(DecoderErrorKind::InvalidInput(std::io::Error::other("expected a regular media file")).into());
         }
 
-        let args = vec![
-            OsString::from("-v"),
-            OsString::from("error"),
-            OsString::from("-show_entries"),
-            OsString::from(
-                "format=duration:stream=index,channels,duration,codec_type:stream_disposition=default,comment,visual_impaired,descriptions:stream_tags=title",
-            ),
-            OsString::from("-of"),
-            OsString::from("json"),
-            OsString::from(&file_path_buf),
-        ];
-
-        let ffprobe_path = ffprobe_path();
-
-        let ffprobe_start = timings.is_some().then(Instant::now);
-        let metadata: Metadata = Self::get_metadata(&file_path_buf, &ffprobe_path, &args).map_err(|source| {
-            DecoderErrorKind::ExtractingMetadataFailed {
-                file_path: file_path_buf.clone(),
-                cmd_path: ffprobe_path.clone(),
-                args,
-            }
-            .with_source(source)
-        })?;
-        if let (Some(t), Some(start)) = (timings.as_deref_mut(), ffprobe_start) {
-            t.ffprobe += start.elapsed();
-        }
+        let metadata = match probe {
+            Some(probe) => probe.0.clone(),
+            None => Self::probe(&file_path_buf, timings.as_deref_mut())?,
+        };
 
         let audio_streams: Vec<_> = metadata
             .streams
@@ -593,6 +603,32 @@ impl VideoDecoderFFmpegBinary {
                 }
             }
         }
+    }
+
+    fn probe(file_path: &Path, timings: Option<&mut super::DecodeTimings>) -> Result<Metadata, DecoderError> {
+        let args = vec![
+            OsString::from("-v"),
+            OsString::from("error"),
+            OsString::from("-show_entries"),
+            OsString::from(MediaProbe::ENTRIES.join(":")),
+            OsString::from("-of"),
+            OsString::from("json"),
+            OsString::from(file_path),
+        ];
+        let ffprobe_path = ffprobe_path();
+        let start = Instant::now();
+        let metadata = Self::get_metadata(file_path, &ffprobe_path, &args).map_err(|source| {
+            DecoderErrorKind::ExtractingMetadataFailed {
+                file_path: file_path.to_path_buf(),
+                cmd_path: ffprobe_path.clone(),
+                args,
+            }
+            .with_source(source)
+        })?;
+        if let Some(timings) = timings {
+            timings.ffprobe += start.elapsed();
+        }
+        Ok(metadata)
     }
 
     fn get_metadata(file_path: &Path, ffprobe_path: &Path, args: &[OsString]) -> Result<Metadata, DecoderError> {

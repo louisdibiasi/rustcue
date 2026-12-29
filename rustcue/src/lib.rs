@@ -513,13 +513,21 @@ impl VideoFileHandler {
         mode: webrtc_vad::VadMode,
         timings: Option<&mut video_decoder::DecodeTimings>,
     ) -> Result<VideoFileHandler, InputVideoError> {
-        Self::decode_speech(
-            file_path,
-            audio_index,
-            video_decode_progress,
-            timings,
-            video_decoder::ChunkedAudioReceiver::new(80, speech_detection::WebRtc::new(mode)),
-        )
+        Self::open_probed_with_mode(file_path, audio_index, video_decode_progress, mode, timings, None)
+    }
+
+    /// As `open_video_file_with_mode_and_timings`, reusing what ffprobe already reported.
+    #[doc(hidden)]
+    pub fn open_probed_with_mode(
+        file_path: &Path,
+        audio_index: Option<usize>,
+        progress: impl video_decoder::ProgressHandler,
+        mode: webrtc_vad::VadMode,
+        timings: Option<&mut video_decoder::DecodeTimings>,
+        probe: Option<&video_decoder::MediaProbe>,
+    ) -> Result<VideoFileHandler, InputVideoError> {
+        let detector = video_decoder::ChunkedAudioReceiver::new(80, speech_detection::WebRtc::new(mode));
+        Self::decode_frames(file_path, audio_index, progress, timings, probe, detector).map(Self::from_frames)
     }
 
     /// Run both speech detectors over the same decoded audio stream.
@@ -529,24 +537,22 @@ impl VideoFileHandler {
         progress: impl video_decoder::ProgressHandler,
         timings: Option<&mut video_decoder::DecodeTimings>,
     ) -> Result<(Self, Self), InputVideoError> {
-        let (alignment_frames, review_frames) = Self::decode_frames(
-            file_path,
-            audio_index,
-            progress,
-            timings,
-            video_decoder::ChunkedAudioReceiver::new(80, speech_detection::AlignmentAndReview::new()),
-        )?;
-        Ok((Self::from_frames(alignment_frames), Self::from_frames(review_frames)))
+        Self::open_probed_with_review(file_path, audio_index, progress, timings, None)
     }
 
-    fn decode_speech(
+    /// As `open_video_file_with_review`, reusing what ffprobe already reported.
+    #[doc(hidden)]
+    pub fn open_probed_with_review(
         file_path: &Path,
         audio_index: Option<usize>,
         progress: impl video_decoder::ProgressHandler,
         timings: Option<&mut video_decoder::DecodeTimings>,
-        detector: impl video_decoder::AudioReceiver<Output = Vec<bool>, Error = InputVideoError>,
-    ) -> Result<Self, InputVideoError> {
-        Self::decode_frames(file_path, audio_index, progress, timings, detector).map(Self::from_frames)
+        probe: Option<&video_decoder::MediaProbe>,
+    ) -> Result<(Self, Self), InputVideoError> {
+        let detector = video_decoder::ChunkedAudioReceiver::new(80, speech_detection::AlignmentAndReview::new());
+        let (alignment_frames, review_frames) =
+            Self::decode_frames(file_path, audio_index, progress, timings, probe, detector)?;
+        Ok((Self::from_frames(alignment_frames), Self::from_frames(review_frames)))
     }
 
     fn decode_frames<T>(
@@ -554,9 +560,10 @@ impl VideoFileHandler {
         audio_index: Option<usize>,
         progress: impl video_decoder::ProgressHandler,
         timings: Option<&mut video_decoder::DecodeTimings>,
+        probe: Option<&video_decoder::MediaProbe>,
         detector: impl video_decoder::AudioReceiver<Output = T, Error = InputVideoError>,
     ) -> Result<T, InputVideoError> {
-        video_decoder::VideoDecoder::decode_with_timings(file_path, audio_index, detector, progress, timings).map_err(
+        video_decoder::VideoDecoder::decode_probed(file_path, audio_index, detector, progress, timings, probe).map_err(
             |source| {
                 InputVideoErrorKind::FailedToDecode {
                     path: file_path.to_path_buf(),

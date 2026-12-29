@@ -1916,6 +1916,49 @@ fn embedded_tracks_are_selected_and_can_be_overridden() {
 
 #[test]
 #[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn media_is_probed_once_for_embedded_tracks_and_audio() {
+    let scratch = Scratch::new("probe-once");
+    let root = &scratch.0;
+    let speech = [(1, 2), (4, 5), (8, 10), (13, 15)];
+    fs::write(root.join("talk.wav"), wav_with_speech(&speech, 17)).unwrap();
+    let late: Vec<_> = speech
+        .iter()
+        .map(|&(start, end)| (i64::from(start) * 1000 + 800, i64::from(end) * 1000 + 800))
+        .collect();
+    fs::write(root.join("late.srt"), timed_srt(&late)).unwrap();
+
+    // Counts every start of ffprobe and passes it on to the real program.
+    let counted = root.join("probes.txt");
+    let real = std::env::var("RUSTCUE_FFPROBE_PATH").unwrap_or_else(|_| "ffprobe".into());
+    let wrapper = if cfg!(windows) {
+        let script = format!("@echo x>>\"{}\"\r\n@\"{real}\" %*\r\n", counted.display());
+        let path = root.join("ffprobe-count.cmd");
+        fs::write(&path, script).unwrap();
+        path
+    } else {
+        let script = format!("#!/bin/sh\necho x >> '{}'\nexec '{real}' \"$@\"\n", counted.display());
+        let path = root.join("ffprobe-count");
+        fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        path
+    };
+    for flags in [&[][..], &["--force-audio"], &["--index", "0"]] {
+        let _ = fs::remove_file(&counted);
+        let run = Command::new(env!("CARGO_BIN_EXE_rustcue"))
+            .current_dir(root)
+            .args(["talk.wav", "late.srt", "out.srt", "--allow-low-confidence", "-l", "-g"])
+            .args(flags)
+            .env("RUSTCUE_FFPROBE_PATH", &wrapper)
+            .output()
+            .unwrap();
+        assert_success(&run);
+        assert_eq!(fs::read_to_string(&counted).unwrap().lines().count(), 1, "{flags:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
 fn unusable_embedded_tracks_fall_back_to_audio() {
     let scratch = Scratch::new("embedded-reject");
     let speech: Vec<_> = (0..14).map(|n| (2 + n * 4, 4 + n * 4)).collect();

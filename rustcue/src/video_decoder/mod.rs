@@ -2,6 +2,8 @@ use std::time::Duration;
 
 mod ffmpeg_binary;
 
+#[doc(hidden)]
+pub use ffmpeg_binary::MediaProbe;
 pub use ffmpeg_binary::VideoDecoderFFmpegBinary as VideoDecoder;
 pub use ffmpeg_binary::{MissingToolsError, check_tools};
 

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::Context;
+use rustcue::video_decoder::MediaProbe;
 use rustcue::{SubtitleFileHandler, VideoFileHandler, timings_to_alg_timespans};
 use serde::Deserialize;
 
@@ -103,19 +104,34 @@ fn read_tool_output(tool_name: &str, command: &mut Command, limit: u64) -> anyho
     Ok(data)
 }
 
-fn probe(path: &Path) -> anyhow::Result<Probe> {
+/// A media file and what one run of ffprobe reported about it.
+pub struct Media {
+    path: PathBuf,
+    probe: Probe,
+    /// For decoding the audio of this file. `None` if the decoder should run ffprobe itself.
+    pub audio: Option<MediaProbe>,
+}
+
+pub fn probe(path: &Path) -> anyhow::Result<Media> {
+    let path = local_media_path(path)?;
+    let subtitle_entries = [
+        "stream=codec_name",
+        "stream_disposition=forced",
+        "stream_tags=language,title",
+    ];
+    let entries = [&MediaProbe::ENTRIES[..], &subtitle_entries].concat().join(":");
     let out = read_tool_output(
         "ffprobe",
         Command::new(tool("ffprobe"))
-            .args([
-                "-v", "error", "-show_entries",
-                "format=duration:stream=index,codec_type,codec_name:stream_disposition=forced,default:stream_tags=language,title",
-                "-of", "json",
-            ])
-            .arg(path),
+            .args(["-v", "error", "-show_entries", &entries, "-of", "json"])
+            .arg(&path),
         MAX_PROBE_BYTES,
     )?;
-    serde_json::from_slice(&out).context("invalid ffprobe output")
+    Ok(Media {
+        path,
+        probe: serde_json::from_slice(&out).context("invalid ffprobe output")?,
+        audio: MediaProbe::from_json(&out),
+    })
 }
 fn is_text(stream: &Stream) -> bool {
     stream.codec_type.as_deref() == Some("subtitle")
@@ -126,7 +142,7 @@ fn is_text(stream: &Stream) -> bool {
 }
 pub fn list(path: &Path, json: bool) -> anyhow::Result<Option<crate::output::Payload>> {
     use crate::output::Payload;
-    let metadata = probe(&local_media_path(path)?)?;
+    let metadata = probe(path)?.probe;
     let tracks: Vec<_> = metadata.streams.iter().filter(|s| s.codec_type.as_deref() == Some("subtitle")).map(|s| serde_json::json!({"index":s.index,"codec":s.codec_name,"language":s.tags.language,"title":s.tags.title,"forced":s.disposition.forced != 0,"default":s.disposition.default != 0,"supported":is_text(s)})).collect();
     if json {
         return Ok(Some(Payload::Json(
@@ -205,12 +221,12 @@ pub fn agrees_with_audio(sub: &SubtitleFileHandler, alignment: &VideoFileHandler
 }
 
 pub fn choose(
-    path: &Path,
+    Media {
+        path, probe: metadata, ..
+    }: &Media,
     selected: Option<usize>,
     mut verify: impl FnMut(&SubtitleFileHandler) -> Option<bool>,
 ) -> anyhow::Result<Option<(SubtitleFileHandler, usize)>> {
-    let path = local_media_path(path)?;
-    let metadata = probe(&path)?;
     let duration = metadata
         .format
         .as_ref()
@@ -225,7 +241,7 @@ pub fn choose(
             .iter()
             .find(|s| s.index == index)
             .context("selected stream is missing or is not a supported text subtitle")?;
-        let sub = extract(&path, stream.index)?;
+        let sub = extract(path, stream.index)?;
         anyhow::ensure!(
             sub.timespans().iter().any(|s| s.start < s.end),
             "selected subtitle track has no usable cues"
@@ -237,7 +253,7 @@ pub fn choose(
         stream.disposition.forced == 0 && !["forced", "signs", "sign only"].iter().any(|s| title.contains(s))
     });
     for stream in eligible.take(MAX_AUTOMATIC_TRACKS) {
-        let sub = match extract(&path, stream.index) {
+        let sub = match extract(path, stream.index) {
             Ok(sub) => sub,
             Err(error) if error.is::<rustcue::video_decoder::MissingToolsError>() => return Err(error),
             Err(error) => {

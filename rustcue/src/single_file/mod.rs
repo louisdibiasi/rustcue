@@ -400,7 +400,7 @@ pub fn synchronize(
         let retry_start = Instant::now();
         // Long, nearly continuous speech spans can conceal a bad cut boundary. Retry with a
         // stricter detector when the proposed cut sends cues backward.
-        let alternate = VideoFileHandler::open_video_file_with_mode(
+        let alternate = VideoFileHandler::open_probed_with_mode(
             reference_file_path,
             args.audio_index,
             ProgressInfo::new(
@@ -408,6 +408,8 @@ pub fn synchronize(
                 Some("Checking speech around ambiguous timing jumps...".to_string()),
             ),
             webrtc_vad::VadMode::Aggressive,
+            None,
+            reference.probe.as_ref(),
         );
         if let Ok(mut alternate) = alternate {
             alternate.filter_with_min_span_length_ms(MIN_SPEECH_MS);

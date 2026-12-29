@@ -3,8 +3,10 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use rustcue::errors::InputFileErrorKind;
+use rustcue::video_decoder::MediaProbe;
 use rustcue::{
     FpsReference, InputFileHandler, ProgressInfo, SubtitleDiagnostic, SubtitleFileHandler, VideoFileHandler,
     is_subtitle_path, line_filter, timings_to_alg_timespans, video_decoder,
@@ -18,6 +20,8 @@ pub struct PreparedReference {
     pub(super) file: InputFileHandler,
     pub(crate) description: String,
     pub(super) review_audio: Option<VideoFileHandler>,
+    /// What ffprobe reported, if decoding the audio again can reuse it.
+    pub(super) probe: Option<MediaProbe>,
     path: PathBuf,
     warnings: Vec<String>,
     matched: OnceLock<MatchedReference>,
@@ -74,21 +78,30 @@ pub fn prepare_reference_file(
         args.subtitle_track.is_none() || !subtitle_reference,
         "--subtitle-track requires a media reference"
     );
-    let extract_audio = |timings| {
+    let extract_audio = |timings, probe: Option<&MediaProbe>| {
         let progress = ProgressInfo::new(
             500,
             Some(format!("extracting audio from reference file '{}'...", path.display())),
         );
-        VideoFileHandler::open_video_file_with_review(path, args.audio_index, progress, timings)
+        VideoFileHandler::open_probed_with_review(path, args.audio_index, progress, timings, probe)
     };
     let mut decoded_audio = None;
+    let mut probe = None;
     if !subtitle_reference && !args.force_audio && args.audio_index.is_none() {
-        let selected = crate::embedded::choose(path, args.subtitle_track, |subtitle| {
-            let (alignment, review) = decoded_audio
-                .get_or_insert_with(|| extract_audio(decode_timings.take()))
-                .as_ref()
-                .ok()?;
-            Some(crate::embedded::agrees_with_audio(subtitle, alignment, review))
+        let start = Instant::now();
+        let selected = crate::embedded::probe(path).and_then(|media| {
+            if let Some(timings) = &mut decode_timings {
+                timings.ffprobe += start.elapsed();
+            }
+            let selected = crate::embedded::choose(&media, args.subtitle_track, |subtitle| {
+                let (alignment, review) = decoded_audio
+                    .get_or_insert_with(|| extract_audio(decode_timings.take(), media.audio.as_ref()))
+                    .as_ref()
+                    .ok()?;
+                Some(crate::embedded::agrees_with_audio(subtitle, alignment, review))
+            });
+            probe = media.audio;
+            selected
         });
         match selected {
             Ok(Some((subtitles, index))) => {
@@ -99,6 +112,7 @@ pub fn prepare_reference_file(
                     file: InputFileHandler::Subtitle(Box::new(subtitles)),
                     description,
                     review_audio: None,
+                    probe: None,
                     path: path.to_path_buf(),
                     matched: OnceLock::new(),
                 });
@@ -116,7 +130,7 @@ pub fn prepare_reference_file(
             .map_err(|source| InputFileErrorKind::VideoFile(path.to_path_buf()).with_source(source))
     } else if verify_audio && !subtitle_reference {
         // Keep both detectors independent and share one PCM stream and one frame boundary.
-        extract_audio(decode_timings)
+        extract_audio(decode_timings, probe.as_ref())
             .map(|(alignment, review)| (InputFileHandler::Video(alignment), Some(review)))
             .map_err(|source| InputFileErrorKind::VideoFile(path.to_path_buf()).with_source(source))
     } else {
@@ -175,6 +189,7 @@ pub fn prepare_reference_file(
         description,
         warnings,
         review_audio,
+        probe,
         path: path.to_path_buf(),
         matched: OnceLock::new(),
     })
