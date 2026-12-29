@@ -1,81 +1,8 @@
 //! Split refinement and independent verification for an audio reference.
 
-use std::collections::BTreeMap;
-
 use rustcue_core::{TimeDelta, TimeSpan, prepare_spans};
 
-fn preserves_order(before: TimeSpan, after: TimeSpan, a: TimeDelta, b: TimeDelta) -> bool {
-    if before.start() == after.start() {
-        a == b
-    } else {
-        before.start() + a <= after.start() + b
-    }
-}
-
-pub fn robust_splits(
-    reference: &[TimeSpan],
-    input: &[TimeSpan],
-    interval: i64,
-    split_penalty: f64,
-    seed: &[TimeDelta],
-) -> Vec<TimeDelta> {
-    // Restrict the search to the most supported offsets from the ordinary fit.
-    let mut counts = BTreeMap::new();
-    for &offset in seed {
-        *counts.entry(offset).or_insert(0usize) += 1;
-    }
-    let mut candidates: Vec<_> = counts.into_iter().collect();
-    candidates.sort_unstable_by_key(|&(offset, count)| (std::cmp::Reverse(count), offset));
-    candidates.truncate(16);
-    let offsets: Vec<_> = candidates.into_iter().map(|(offset, _)| offset).collect();
-    if offsets.len() < 2 || !input.is_sorted_by_key(|span| span.start()) {
-        return seed.to_vec();
-    }
-
-    let reference = prepare_spans(reference);
-    let edge_tolerance = (500 / interval).max(1) as f64;
-    let jump_cost = input.len().min(reference.len()) as f64 * split_penalty / 1000.0;
-    let mut previous: Vec<_> = offsets
-        .iter()
-        .map(|&offset| cue_score(&reference, input[0] + offset, edge_tolerance))
-        .collect();
-    let mut next = previous.clone();
-    let mut backtrack = Vec::with_capacity(input.len() - 1);
-    // Choose the best ordered path over cue/offset pairs. Each cue contributes at most
-    // one point, so a very long cue cannot dominate a boundary decision on its own.
-    for cues in input.windows(2) {
-        let mut predecessors = Vec::with_capacity(offsets.len());
-        for (target, &offset) in offsets.iter().enumerate() {
-            let mut best = previous[target];
-            let mut predecessor = target;
-            for (source, &before) in offsets.iter().enumerate() {
-                let score = previous[source] - jump_cost;
-                if score > best && preserves_order(cues[0], cues[1], before, offset) {
-                    best = score;
-                    predecessor = source;
-                }
-            }
-            next[target] = best + cue_score(&reference, cues[1] + offset, edge_tolerance);
-            predecessors.push(predecessor);
-        }
-        backtrack.push(predecessors);
-        std::mem::swap(&mut previous, &mut next);
-    }
-    let mut state = (1..offsets.len()).fold(
-        0,
-        |best, next| {
-            if previous[next] > previous[best] { next } else { best }
-        },
-    );
-    let mut result = vec![offsets[state]; input.len()];
-    for (index, predecessors) in backtrack.iter().enumerate().rev() {
-        state = predecessors[state];
-        result[index] = offsets[state];
-    }
-    result
-}
-
-fn cue_score(reference: &[TimeSpan], cue: TimeSpan, edge_tolerance: f64) -> f64 {
+pub(crate) fn cue_score(reference: &[TimeSpan], cue: TimeSpan, edge_tolerance: f64) -> f64 {
     let duration = (cue.end() - cue.start()).as_f64();
     if duration <= 0.0 {
         return 0.0;
@@ -218,20 +145,6 @@ mod tests {
         assert_eq!(
             review_audio(&speech, &cues),
             Some("the audio does not support the proposed timing for the matched cues")
-        );
-    }
-
-    #[test]
-    fn robust_assignment_moves_a_boundary_and_preserves_order() {
-        let reference = [span(100, 200), span(400, 500), span(700, 800), span(1300, 1400)];
-        let input = [span(100, 200), span(400, 500), span(600, 700), span(1200, 1300)];
-        let zero = TimeDelta::zero();
-        let later = TimeDelta::from_i64(100);
-        let early = TimeDelta::from_i64(-300);
-        let initial = [zero, later, later, early];
-        assert_eq!(
-            robust_splits(&reference, &input, 1, 7.0, &initial),
-            [zero, zero, later, later]
         );
     }
 }

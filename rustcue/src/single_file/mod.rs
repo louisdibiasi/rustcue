@@ -24,10 +24,9 @@ use rustcue::{
 };
 
 use crate::arguments::Arguments;
-use crate::audio_alignment::robust_splits;
 use crate::output::{LowConfidence, NewOutputFailure, json_result};
 
-use fitting::{fit_media_timing, has_splits, has_supported_splits, speech_overlap};
+use fitting::{fit_media_timing, has_splits, has_supported_splits, robust_splits, speech_overlap};
 pub(crate) use reference::emit_subtitle_diagnostics;
 pub use reference::{MIN_SPEECH_MS, PreparedReference, prepare_reference_file, warn_about_guessed_encoding};
 use review::{alignment_review, jump_warnings, leaves_gap_over_reference_speech, timing_jumps, verify_audio_timing};
