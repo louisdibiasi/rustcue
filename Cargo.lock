@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "rustcue"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -676,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "rustcue-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "rand",
 ]

@@ -1,10 +1,9 @@
 # Changelog
 
-## Unreleased
-
-- On Windows, a subtitle owned by another account is not overwritten when its owner cannot be preserved; write to a new output file instead. A rewritten file has its Archive attribute set, and does not keep a OneDrive pin or its own compression setting.
+## 0.5.2
 
 - Preserve Windows owner, group, DACL, DOS flags and named data streams when replacing an existing subtitle. Refuse the replacement if the required metadata cannot be preserved.
+- On Windows, a subtitle owned by another account is not overwritten when its owner cannot be preserved; write to a new output file instead. A rewritten file has its Archive attribute set, and does not keep a OneDrive pin or its own compression setting.
 - Apply `--max-offset` to the timestamps that would actually be saved, including zero clamping, FPS scaling and format rounding.
 - Preserve mixed line endings when repairing SRT separators. Report potentially missing cues in SRT dialogue on stderr and in JSON warnings.
 - Exit with code 1 when a required stdout result cannot be delivered. A closed stderr pipe leaves the job's result and exit code intact.
