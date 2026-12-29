@@ -160,7 +160,12 @@ fn main() {
                 .is_some()
             {
                 4
-            } else if error.downcast_ref::<clap::Error>().is_some() {
+            } else if error.downcast_ref::<clap::Error>().is_some()
+                || error.downcast_ref::<rustcue::errors::InputArgumentsError>().is_some()
+                || error
+                    .downcast_ref::<rustcue::errors::InputArgumentsErrorKind>()
+                    .is_some()
+            {
                 2
             } else {
                 1

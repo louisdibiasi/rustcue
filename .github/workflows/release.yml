@@ -104,6 +104,10 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup update stable --no-self-update
+      - name: Check that the tag matches both crate versions
+        run: |
+          test "v$(cargo +stable pkgid -p rustcue | sed 's/.*[#@]//')" = "$GITHUB_REF_NAME"
+          test "v$(cargo +stable pkgid -p rustcue-core | sed 's/.*[#@]//')" = "$GITHUB_REF_NAME"
       - name: Verify the crates
         run: cargo +stable publish --workspace --locked --dry-run
 
@@ -139,8 +143,6 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup update stable --no-self-update
-      - name: Check that the tag matches the crate version
-        run: test "v$(cargo +stable pkgid -p rustcue | sed 's/.*[#@]//')" = "$GITHUB_REF_NAME"
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
         id: auth
       - name: Publish to crates.io

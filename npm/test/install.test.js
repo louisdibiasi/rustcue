@@ -80,6 +80,15 @@ const TARGETS = [
 ];
 const LINUX_ARCHIVE = `rustcue-v0.4.0-${TARGETS[0]}`;
 
+test('release checks crate versions before publishing the GitHub release', () => {
+  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'release.yml'), 'utf8');
+  const packageJob = workflow.split('\n  package:')[1].split('\n  release:')[0];
+  const releaseJob = workflow.split('\n  release:')[1].split('\n  crates:')[0];
+  assert.match(packageJob, /cargo \+stable pkgid -p rustcue\b/);
+  assert.match(packageJob, /cargo \+stable pkgid -p rustcue-core\b/);
+  assert.match(releaseJob, /needs: \[build, audio-test, package\]/);
+});
+
 // A release folder holding a Linux archive, its real digest and a matching SHA256SUMS.
 function fixtureRelease(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rustcue-test-'));

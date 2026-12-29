@@ -478,7 +478,7 @@ fn rejects_non_finite_options_and_unusable_microdvd_rates() {
         "--sub-fps-inc=1e-300",
     ] {
         let result = rustcue(&[&input, &input, &output], &[option]);
-        assert_eq!(result.status.code(), Some(1), "{option}: {result:?}");
+        assert_eq!(result.status.code(), Some(2), "{option}: {result:?}");
         assert!(!output.exists());
     }
 }
@@ -538,7 +538,7 @@ fn expect_argument_error(name: &str, flag: &str, expected: &str) {
     let stdout = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         output.status.code(),
-        Some(1),
+        Some(2),
         "{stdout}{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -2020,4 +2020,62 @@ fn subtitle_review_uses_matched_deltas_when_leading_cues_are_ignored() {
     }
     let written = fs::read_to_string(&output).unwrap();
     assert!(written.contains("\n00:00:05,000 --> 00:00:07,000"), "{written}");
+}
+
+#[test]
+fn missing_srt_separator_does_not_silently_leave_timing_unretimed() {
+    let scratch = Scratch::new("missing-separator");
+    let reference = scratch.file("reference.srt", TWO_CUE_REFERENCE);
+    let input = scratch.file(
+        "input.srt",
+        "1\n00:00:02,000 --> 00:00:03,000\nA\n2\n00:00:04,000 --> 00:00:05,000\nB\n",
+    );
+    let output = scratch.path("output.srt");
+    let run = rustcue(&[&reference, &input, &output], &["--no-split", "-g"]);
+    assert!(!run.status.success(), "ambiguous timing must be refused");
+    assert!(!output.exists());
+}
+
+#[test]
+fn missing_separator_with_out_of_range_timestamp_is_not_silently_written() {
+    let scratch = Scratch::new("missing-separator-out-of-range");
+    let reference = scratch.file("reference.srt", TWO_CUE_REFERENCE);
+    let input = scratch.file(
+        "input.srt",
+        "1\n00:00:02,000 --> 00:00:03,000\nA\n2\n999:00:04,000 --> 999:00:05,000\nB\n",
+    );
+    let output = scratch.path("output.srt");
+    let run = rustcue(
+        &[&reference, &input, &output],
+        &["--no-split", "-g", "--allow-low-confidence"],
+    );
+    assert!(
+        !run.status.success(),
+        "out-of-range hidden cue must be refused: {run:?}"
+    );
+    assert!(!output.exists());
+}
+
+#[test]
+fn invalid_option_values_are_usage_errors_in_plain_and_json_modes() {
+    for flags in [
+        vec!["--interval", "0"],
+        vec!["--interval", "0", "--json"],
+        vec!["--interval", "bad", "--json"],
+        vec!["--split-penalty", "1001", "--json"],
+    ] {
+        let run = rustcue(
+            &[
+                Path::new("reference.srt"),
+                Path::new("input.srt"),
+                Path::new("output.srt"),
+            ],
+            &flags,
+        );
+        assert_eq!(run.status.code(), Some(2));
+        if flags.contains(&"--json") {
+            let value: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+            assert_eq!(value["exit_code"], 2);
+        }
+    }
 }

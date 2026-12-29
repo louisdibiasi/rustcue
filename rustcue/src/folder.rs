@@ -394,6 +394,10 @@ fn parent_folder(path: &Path) -> &Path {
 
 /// Renames the file to a new backup name. If its content is not `original` it stays where it is.
 fn move_to_backup(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
+    move_to_backup_with_hook(path, original, |_| {})
+}
+
+fn move_to_backup_with_hook(path: &Path, original: &[u8], hook: impl Fn(&Path)) -> anyhow::Result<PathBuf> {
     let metadata = fs::symlink_metadata(path)?;
     anyhow::ensure!(metadata.is_file(), "subtitle is no longer a regular file");
     anyhow::ensure!(!metadata.permissions().readonly(), "subtitle is read-only");
@@ -401,10 +405,29 @@ fn move_to_backup(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
         read_file_to_bytes(path)? == original,
         "subtitle changed during synchronization"
     );
-    let backup = reserve_backup_name(path)?;
-    if let Err(error) = fs::rename(path, &backup) {
-        return Err(finish_failed_backup_rename(&backup, error));
-    }
+    let mut source = tempfile::TempPath::try_from_path(path)?;
+    source.disable_cleanup(true);
+    let backup = 'choose: {
+        for number in 1_u64.. {
+            let suffix = if number == 1 {
+                ".bak".to_string()
+            } else {
+                format!(".bak{number}")
+            };
+            let candidate = with_suffix(path, &suffix);
+            hook(&candidate);
+            match source.persist_noclobber(&candidate) {
+                Ok(()) => break 'choose candidate,
+                Err(error) => {
+                    source = error.path;
+                    if error.error.kind() != io::ErrorKind::AlreadyExists && candidate.symlink_metadata().is_err() {
+                        return Err(error.error.into());
+                    }
+                }
+            }
+        }
+        unreachable!("ran out of backup file names")
+    };
     let verified = (|| -> anyhow::Result<()> {
         #[cfg(unix)]
         fs::File::open(parent_folder(path))?.sync_all()?;
@@ -424,6 +447,7 @@ fn move_to_backup(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
     }
 }
 
+#[cfg(test)]
 fn finish_failed_backup_rename(backup: &Path, rename_error: io::Error) -> anyhow::Error {
     match fs::remove_file(backup) {
         Ok(()) => rename_error.into(),
@@ -492,26 +516,6 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = OsString::from(&file_name[..end]);
     name.push(suffix);
     path.with_file_name(name)
-}
-
-/// Creates an empty file named "movie.srt.bak", or "movie.srt.bak2" and so on if there are backups
-/// already, so that no other program takes the name.
-fn reserve_backup_name(path: &Path) -> io::Result<PathBuf> {
-    for number in 1_u64.. {
-        let suffix = if number == 1 {
-            ".bak".to_string()
-        } else {
-            format!(".bak{number}")
-        };
-        let candidate = with_suffix(path, &suffix);
-        match fs::File::create_new(&candidate) {
-            Ok(_) => return Ok(candidate),
-            // Windows reports a folder with this name as "access denied".
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists || candidate.symlink_metadata().is_ok() => {}
-            Err(error) => return Err(error),
-        }
-    }
-    unreachable!("ran out of backup file names")
 }
 
 #[cfg(test)]
@@ -727,6 +731,23 @@ mod tests {
         };
         assert_eq!(fs::read(backup).unwrap(), b"original");
         assert_eq!(scratch.read("b.srt"), "corrected");
+    }
+
+    #[test]
+    fn backup_collision_after_selection_preserves_other_file() {
+        let scratch = Scratch::new();
+        let path = scratch.path("race.srt");
+        fs::write(&path, b"original").unwrap();
+        let occupied = scratch.path("race.srt.bak");
+        let result = move_to_backup_with_hook(&path, b"original", |candidate| {
+            if candidate == occupied {
+                fs::write(candidate, b"other program").unwrap();
+            }
+        });
+        assert_eq!(fs::read(&occupied).unwrap(), b"other program");
+        let backup = result.unwrap();
+        assert_ne!(backup, occupied);
+        assert_eq!(fs::read(backup).unwrap(), b"original");
     }
 
     #[test]

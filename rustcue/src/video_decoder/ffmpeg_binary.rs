@@ -1,9 +1,9 @@
 use std::ffi::OsString;
 use std::fmt;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::process::{ChildStdout, Command, Output, Stdio};
+use std::process::{ChildStdout, Command, Stdio};
 use std::str::from_utf8;
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -541,12 +541,12 @@ impl VideoDecoderFFmpegBinary {
     }
 
     fn get_metadata(file_path: PathBuf, ffprobe_path: PathBuf, args: &[OsString]) -> Result<Metadata, DecoderError> {
-        let ffprobe_process: Output = Command::new(ffprobe_path.clone())
+        let mut child = Command::new(ffprobe_path.clone())
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
             .stdout(Stdio::piped())
-            .output()
+            .spawn()
             .map_err(|source| {
                 DecoderErrorKind::FailedSpawningSubprocess {
                     path: ffprobe_path.clone(),
@@ -554,16 +554,41 @@ impl VideoDecoderFFmpegBinary {
                 }
                 .with_source(source)
             })?;
+        const MAX_PROBE_BYTES: u64 = 8 * 1024 * 1024;
+        let mut stdout = child.stdout.take().expect("stdout was piped");
+        let mut stderr = child.stderr.take().expect("stderr was piped");
+        let (data, status, errors) = std::thread::scope(|scope| {
+            let reader = scope.spawn(move || {
+                let mut errors = Vec::new();
+                stderr.by_ref().take(64 * 1024).read_to_end(&mut errors)?;
+                io::copy(&mut stderr, &mut io::sink())?;
+                Ok::<_, io::Error>(errors)
+            });
+            let mut data = Vec::new();
+            let read = stdout.by_ref().take(MAX_PROBE_BYTES + 1).read_to_end(&mut data);
+            drop(stdout);
+            if read.is_err() || data.len() as u64 > MAX_PROBE_BYTES {
+                let _ = child.kill();
+            }
+            let status = child.wait();
+            let errors = reader.join().expect("stderr reader does not panic");
+            read?;
+            Ok::<_, io::Error>((data, status?, errors?))
+        })
+        .map_err(|source| DecoderErrorKind::ReadError.with_source(source))?;
+        if data.len() as u64 > MAX_PROBE_BYTES {
+            return Err(DecoderErrorKind::ProcessErrorMessage {
+                msg: "ffprobe output exceeds 8 MiB".into(),
+            }
+            .into_error());
+        }
 
-        if !ffprobe_process.status.success() {
-            let stderr: String = String::from_utf8_lossy(&ffprobe_process.stderr)
-                .to_string()
-                .trim_end()
-                .to_string();
+        if !status.success() {
+            let stderr: String = String::from_utf8_lossy(&errors).to_string().trim_end().to_string();
 
             let err = DecoderErrorKind::ProcessErrorCode {
                 cmd_path: ffprobe_path.clone(),
-                code: ffprobe_process.status.code(),
+                code: status.code(),
             };
 
             if stderr.is_empty() {
@@ -573,8 +598,8 @@ impl VideoDecoderFFmpegBinary {
             }
         }
 
-        let stdout = from_utf8(&ffprobe_process.stdout)
-            .map_err(|source| DecoderErrorKind::FailedToDecodeVideoStreamInfo.with_source(source))?;
+        let stdout =
+            from_utf8(&data).map_err(|source| DecoderErrorKind::FailedToDecodeVideoStreamInfo.with_source(source))?;
 
         let metadata: Metadata = serde_json::from_str(stdout)
             .map_err(|source| DecoderErrorKind::DeserializingMetadataFailed { path: file_path }.with_source(source))?;
@@ -654,6 +679,51 @@ mod tests {
 
         let chain = format!("{:#}", anyhow::Error::new(error));
         assert!(chain.contains("no-such-option"), "{chain}");
+    }
+
+    #[test]
+    #[ignore = "run as a child process"]
+    fn oversized_fake_ffprobe() {
+        let stderr = std::env::args().any(|arg| arg == "stderr-test");
+        let block = [b'x'; 16384];
+        for _ in 0..600 {
+            if stderr {
+                if std::io::stderr().write_all(&block).is_err() {
+                    break;
+                }
+            } else if std::io::stdout().write_all(&block).is_err() {
+                break;
+            }
+        }
+        if stderr {
+            std::process::exit(1);
+        }
+    }
+
+    #[test]
+    fn ffprobe_output_is_bounded() {
+        let exe = std::env::current_exe().unwrap();
+        for stderr in [false, true] {
+            let mut args: Vec<OsString> = [
+                "--exact",
+                "video_decoder::ffmpeg_binary::tests::oversized_fake_ffprobe",
+                "--ignored",
+                "--nocapture",
+            ]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+            if stderr {
+                args.extend(["--skip".into(), "stderr-test".into()]);
+            }
+            let error = VideoDecoderFFmpegBinary::get_metadata("media".into(), exe.clone(), &args).unwrap_err();
+            let message = format!("{:#}", anyhow::Error::new(error));
+            if stderr {
+                assert!(message.len() < 70_000, "stderr was not bounded");
+            } else {
+                assert!(message.contains("output exceeds"), "{message}");
+            }
+        }
     }
 
     #[test]

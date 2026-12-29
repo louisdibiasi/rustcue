@@ -48,6 +48,7 @@ pub(crate) struct TextSubtitle {
     source: Decoded,
     edits: Vec<Edit>,
     clock: Clock,
+    ambiguous_srt: bool,
     pub(crate) timespans: Vec<TimeSpan>,
     pub(crate) matches: Vec<bool>,
 }
@@ -76,10 +77,18 @@ impl TextSubtitle {
             }
             result => result?,
         };
+        let ambiguous_srt = matches!(clock, Clock::Srt)
+            && parse_srt(&source.text)?
+                .iter()
+                .any(|cue| cue.text.is_some_and(|text| lines(text).any(is_srt_timing_line)));
+        if ambiguous_srt {
+            eprintln!("warning: SRT dialogue contains an ambiguous timing line; retiming is refused");
+        }
         Ok(Self {
             source,
             edits,
             clock,
+            ambiguous_srt,
             timespans,
             matches,
         })
@@ -140,6 +149,14 @@ impl TextSubtitle {
     }
 
     pub(crate) fn write(self, corrected: &[TimeSpan], allow_negative_timestamps: bool) -> Result<Vec<u8>> {
+        ensure!(
+            !self.ambiguous_srt
+                || self.edits.iter().all(|edit| {
+                    let span = corrected[edit.cue];
+                    (if edit.is_start { span.start } else { span.end }).msecs() == edit.time
+                }),
+            "SRT dialogue contains an ambiguous timing line; add a blank line if it begins a cue"
+        );
         let mut replacements = Vec::new();
         for edit in self.edits {
             let timespan = corrected[edit.cue];
@@ -282,6 +299,23 @@ pub(crate) fn lines(source: &str) -> impl Iterator<Item = &str> {
         rest = &tail[newline..];
         Some(line)
     })
+}
+
+fn is_srt_timing_line(line: &str) -> bool {
+    let timestamp = |token: &str| {
+        let token = token.strip_prefix('-').unwrap_or(token);
+        let Some((whole, fraction)) = token.split_once(',') else {
+            return false;
+        };
+        let parts: Vec<_> = whole.split(':').collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .chain(std::iter::once(&fraction))
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    };
+    line.split_once("-->")
+        .is_some_and(|(start, end)| timestamp(start.trim()) && end.split_whitespace().next().is_some_and(timestamp))
 }
 
 fn parse_srt(source: &str) -> Result<Vec<Cue<'_>>> {
