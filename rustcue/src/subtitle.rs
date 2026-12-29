@@ -48,9 +48,23 @@ pub(crate) struct TextSubtitle {
     source: Decoded,
     edits: Vec<Edit>,
     clock: Clock,
-    ambiguous_srt: bool,
+    pub(crate) diagnostics: Vec<SubtitleDiagnostic>,
     pub(crate) timespans: Vec<TimeSpan>,
     pub(crate) matches: Vec<bool>,
+}
+
+/// Timing-shaped SRT dialogue that may be a cue missing a separator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleDiagnostic {
+    NumberedSrtTiming,
+    UnnumberedSrtTiming,
+}
+
+struct ParsedCues {
+    timespans: Vec<TimeSpan>,
+    matches: Vec<bool>,
+    edits: Vec<Edit>,
+    diagnostics: Vec<SubtitleDiagnostic>,
 }
 
 impl TextSubtitle {
@@ -68,7 +82,12 @@ impl TextSubtitle {
             }
             _ => anyhow::bail!("image subtitles cannot be retimed directly; use their matching .idx file"),
         };
-        let (timespans, matches, edits) = match Self::read_cues(&source.text, format, clock) {
+        let ParsedCues {
+            timespans,
+            matches,
+            edits,
+            diagnostics,
+        } = match Self::read_cues(&source.text, format, clock) {
             Err(first_error) if matches!(clock, Clock::Srt) => {
                 let repaired = srt_repair::repair(&source.text);
                 let parsed = Self::read_cues(&repaired, format, clock).map_err(|_| first_error)?;
@@ -77,31 +96,17 @@ impl TextSubtitle {
             }
             result => result?,
         };
-        let ambiguous_srt = matches!(clock, Clock::Srt)
-            && parse_srt(&source.text)?.iter().any(|cue| {
-                cue.text.is_some_and(|text| {
-                    let mut previous = "";
-                    lines(text).any(|line| {
-                        let ambiguous = previous.trim().parse::<i64>().is_ok() && is_srt_timing_line(line);
-                        previous = line;
-                        ambiguous
-                    })
-                })
-            });
-        if ambiguous_srt {
-            eprintln!("warning: SRT dialogue contains an ambiguous timing line; retiming is refused");
-        }
         Ok(Self {
             source,
             edits,
             clock,
-            ambiguous_srt,
+            diagnostics,
             timespans,
             matches,
         })
     }
 
-    fn read_cues(source: &str, format: SubtitleFormat, clock: Clock) -> Result<(Vec<TimeSpan>, Vec<bool>, Vec<Edit>)> {
+    fn read_cues(source: &str, format: SubtitleFormat, clock: Clock) -> Result<ParsedCues> {
         let cues = match clock {
             Clock::Srt => parse_srt(source)?,
             Clock::Ass => parse_ass(source)?,
@@ -112,7 +117,24 @@ impl TextSubtitle {
         let mut texts = Vec::with_capacity(cues.len());
         let mut styles = Vec::with_capacity(cues.len());
         let mut edits = Vec::with_capacity(cues.len() * 2);
+        let mut diagnostics = Vec::new();
         for (cue, entry) in cues.into_iter().enumerate() {
+            if let (Clock::Srt, Some(dialogue)) = (clock, entry.text) {
+                let mut previous_number = false;
+                for line in lines(dialogue) {
+                    if is_srt_timing_line(line) {
+                        let issue = if previous_number {
+                            SubtitleDiagnostic::NumberedSrtTiming
+                        } else {
+                            SubtitleDiagnostic::UnnumberedSrtTiming
+                        };
+                        if !diagnostics.contains(&issue) {
+                            diagnostics.push(issue);
+                        }
+                    }
+                    previous_number = line.trim().parse::<i64>().is_ok();
+                }
+            }
             let (start, end) = entry.times;
             let mut record = |token: &str, time, is_start| {
                 let offset = token.as_ptr() as usize - source.as_ptr() as usize;
@@ -142,7 +164,12 @@ impl TextSubtitle {
             edits.sort_by_key(|edit| edit.range.start);
         }
         let matches = crate::line_filter::match_cues(format, &texts, &styles);
-        Ok((timespans, matches, edits))
+        Ok(ParsedCues {
+            timespans,
+            matches,
+            edits,
+            diagnostics,
+        })
     }
 
     pub(crate) fn would_clamp_idx_timestamp(&self, corrected: &[TimeSpan]) -> bool {
@@ -155,9 +182,14 @@ impl TextSubtitle {
             })
     }
 
-    pub(crate) fn write(self, corrected: &[TimeSpan], allow_negative_timestamps: bool) -> Result<Vec<u8>> {
+    pub(crate) fn write(
+        self,
+        corrected: &[TimeSpan],
+        allow_negative_timestamps: bool,
+        measure_movement: bool,
+    ) -> Result<(Vec<u8>, u128)> {
         ensure!(
-            !self.ambiguous_srt
+            !self.diagnostics.contains(&SubtitleDiagnostic::NumberedSrtTiming)
                 || self.edits.iter().all(|edit| {
                     let span = corrected[edit.cue];
                     (if edit.is_start { span.start } else { span.end }).msecs() == edit.time
@@ -165,6 +197,7 @@ impl TextSubtitle {
             "SRT dialogue contains an ambiguous timing line; add a blank line if it begins a cue"
         );
         let mut replacements = Vec::new();
+        let mut max_movement = 0;
         for edit in self.edits {
             let timespan = corrected[edit.cue];
             let time = if edit.is_start { timespan.start } else { timespan.end }.msecs();
@@ -191,10 +224,14 @@ impl TextSubtitle {
                 } else {
                     self.clock.render(&mut replacement, time);
                 }
+                if measure_movement {
+                    let actual = i128::from(self.clock.parse(&replacement)?) + i128::from(edit.delay);
+                    max_movement = max_movement.max(actual.abs_diff(i128::from(edit.time)));
+                }
                 replacements.push((edit.range, replacement));
             }
         }
-        self.source.replace_times(&replacements)
+        Ok((self.source.replace_times(&replacements)?, max_movement))
     }
 }
 
@@ -316,6 +353,10 @@ pub(crate) fn strip_prefix_ascii_ci<'a>(text: &'a str, prefix: &str) -> Option<&
 }
 
 pub(crate) fn lines(source: &str) -> impl Iterator<Item = &str> {
+    line_records(source).map(|(body, _)| body)
+}
+
+pub(crate) fn line_records(source: &str) -> impl Iterator<Item = (&str, &str)> {
     let mut rest = source;
     std::iter::from_fn(move || {
         if rest.is_empty() {
@@ -330,7 +371,7 @@ pub(crate) fn lines(source: &str) -> impl Iterator<Item = &str> {
             usize::from(!tail.is_empty())
         };
         rest = &tail[newline..];
-        Some(line)
+        Some((line, &tail[..newline]))
     })
 }
 
@@ -546,7 +587,7 @@ mod tests {
         let decoded = crate::text_decoding::decode(input.as_bytes(), None).unwrap();
         let subtitle = TextSubtitle::parse(decoded, SubtitleFormat::SubStationAlpha, 25.0).unwrap();
         let corrected = [TimeSpan::new(TimePoint::from_msecs(1002), TimePoint::from_msecs(1003))];
-        let output = String::from_utf8(subtitle.write(&corrected, false).unwrap()).unwrap();
+        let output = String::from_utf8(subtitle.write(&corrected, false, false).unwrap().0).unwrap();
         assert!(output.contains("0:00:01.002,0:00:01.003"), "{output}");
     }
 
@@ -556,8 +597,69 @@ mod tests {
         let decoded = crate::text_decoding::decode(input.as_bytes(), None).unwrap();
         let subtitle = TextSubtitle::parse(decoded, SubtitleFormat::SubRip, 25.0).unwrap();
         let corrected = [TimeSpan::new(TimePoint::from_msecs(2000), TimePoint::from_msecs(3000))];
-        let output = String::from_utf8(subtitle.write(&corrected, false).unwrap()).unwrap();
+        let output = String::from_utf8(subtitle.write(&corrected, false, false).unwrap().0).unwrap();
         assert!(output.contains("00:00:02,000 --> 00:00:03,000\nA clock:\n00:01:00,000 --> 00:02:00,000"));
+    }
+
+    #[test]
+    fn measures_serialized_movement_in_each_formats_time_base() {
+        let cases = [
+            (
+                SubtitleFormat::MicroDVD,
+                "{24}{48}A\n",
+                (1021, 2021),
+                false,
+                "{25}{49}",
+                42,
+            ),
+            (
+                SubtitleFormat::SubStationAlpha,
+                "[Events]\nFormat: End, Start, Text\nDialogue: 0:00:01.00,-0:00:00.01,A\n",
+                (-15, 1000),
+                true,
+                "0:00:01.00,-0:00:00.02",
+                10,
+            ),
+            (
+                SubtitleFormat::VobSubIdx,
+                "# VobSub index file, v7\nid: en, index: 0\ndelay: +00:00:01:000\ntimestamp: 00:00:00:200, filepos: 000000000\n",
+                (500, 5000),
+                false,
+                "timestamp: 00:00:00:000",
+                200,
+            ),
+        ];
+        for (format, source, (start, end), allow_negative, token, expected) in cases {
+            let decoded = crate::text_decoding::decode(source.as_bytes(), None).unwrap();
+            let subtitle = TextSubtitle::parse(decoded, format, 24.0).unwrap();
+            let corrected = [TimeSpan::new(TimePoint::from_msecs(start), TimePoint::from_msecs(end))];
+            let (data, movement) = subtitle.write(&corrected, allow_negative, true).unwrap();
+            let text = String::from_utf8(data).unwrap();
+            assert!(text.contains(token), "{text}");
+            assert_eq!(movement, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn repaired_srt_distinguishes_separated_cues_from_both_dialogue_ambiguities() {
+        let source = "1\n00:00:01,000 --> 00:00:02,000\nA\n\nB\n3\n00:00:03,000 --> 00:00:04,000\n00:00:04,000 --> 00:00:05,000\n\n00:00:07,000 --> 00:00:08,000\nC";
+        let decoded = crate::text_decoding::decode(source.as_bytes(), None).unwrap();
+        let subtitle = TextSubtitle::parse(decoded, SubtitleFormat::SubRip, 24.0).unwrap();
+        assert_eq!(
+            subtitle.diagnostics,
+            [
+                SubtitleDiagnostic::NumberedSrtTiming,
+                SubtitleDiagnostic::UnnumberedSrtTiming
+            ]
+        );
+        assert_eq!(subtitle.timespans.len(), 2);
+        assert_eq!(subtitle.timespans[1].start.msecs(), 7000);
+
+        let clean = "1\n00:00:01,000 --> 00:00:02,000\nA --> B\n\n00:00:07,000 --> 00:00:08,000\nC";
+        let decoded = crate::text_decoding::decode(clean.as_bytes(), None).unwrap();
+        let subtitle = TextSubtitle::parse(decoded, SubtitleFormat::SubRip, 24.0).unwrap();
+        assert!(subtitle.diagnostics.is_empty());
+        assert_eq!(subtitle.timespans.len(), 2);
     }
 
     #[test]

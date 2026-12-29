@@ -16,8 +16,11 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 macro_rules! logln {
+    () => {
+        rustcue::log_stderr(format_args!(""));
+    };
     ($($arg:tt)*) => {
-        eprintln!($($arg)*);
+        rustcue::log_stderr(format_args!($($arg)*));
     };
 }
 
@@ -34,20 +37,20 @@ use std::time::Instant;
 use rustcue::folder::{Correction, Outcome};
 use rustcue::{SubtitleFileHandler, print_error_chain};
 
-use crate::arguments::{Job, parse_args, print_usage};
-use crate::output::{LowConfidence, json_error};
+use crate::arguments::{Job, parse_args, usage};
+use crate::output::{LowConfidence, Payload, json_error};
 use crate::single_file::{prepare_reference_file, synchronize, warn_about_guessed_encoding};
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////
 
-fn run() -> anyhow::Result<Option<serde_json::Value>> {
+fn run() -> anyhow::Result<Option<Payload>> {
     let (job, args) = parse_args()?;
     match job {
         Job::SingleFile {
             reference,
             incorrect,
             output,
-        } => single_file::sync_file(&reference, &incorrect, &output, &args),
+        } => single_file::sync_file(&reference, &incorrect, &output, &args).map(|result| result.map(Payload::Json)),
         Job::Folder(folder) => sync_folder(&folder, &args).map(|()| None),
         Job::ListTracks(path) => embedded::list(&path, args.json),
     }
@@ -70,6 +73,7 @@ fn sync_folder(folder: &Path, args: &crate::arguments::Arguments) -> anyhow::Res
             let inc_file =
                 SubtitleFileHandler::parse_sub_file(subtitle, original, args.encoding_inc, args.sub_fps_inc)?;
             warn_about_guessed_encoding(subtitle, &inc_file, "encoding-inc");
+            single_file::emit_subtitle_diagnostics(&inc_file, subtitle, "input");
             let synchronized = synchronize(video, reference, subtitle, inc_file, args)?;
             Ok(if let Some(reason) = synchronized.review {
                 Correction::NeedsReview(reason)
@@ -132,49 +136,57 @@ fn sync_folder(folder: &Path, args: &crate::arguments::Arguments) -> anyhow::Res
     Ok(())
 }
 
-fn main() {
-    if std::env::args_os().len() <= 1 {
-        print_usage();
-        console::wait_if_double_clicked();
-        std::process::exit(2);
-    }
-
+fn exit_result() -> (i32, Option<Payload>) {
     let json_mode = std::env::args_os().any(|arg| arg == "--json");
-    match run() {
-        Ok(result) => {
-            if let Some(result) = result {
-                println!("{result}");
-            }
-            std::process::exit(0)
-        }
-        Err(error) => {
-            if let Some(low) = error.downcast_ref::<LowConfidence>() {
-                // Only a JSON job prints the result; other modes already warned on stderr.
-                if json_mode {
-                    println!("{}", low.0);
-                }
-                std::process::exit(3)
-            }
-            let code = if error
-                .downcast_ref::<rustcue::video_decoder::MissingToolsError>()
-                .is_some()
-            {
-                4
-            } else if error.downcast_ref::<clap::Error>().is_some()
-                || error.downcast_ref::<rustcue::errors::InputArgumentsError>().is_some()
-                || error
-                    .downcast_ref::<rustcue::errors::InputArgumentsErrorKind>()
-                    .is_some()
-            {
-                2
-            } else {
-                1
-            };
-            if json_mode {
-                println!("{}", json_error(&error, code));
-            }
-            print_error_chain(error);
-            std::process::exit(code)
-        }
+    let error = match run() {
+        Ok(result) => return (0, result),
+        Err(error) => error,
+    };
+    if let Some(low) = error.downcast_ref::<LowConfidence>() {
+        return (3, json_mode.then(|| Payload::Json(low.0.clone())));
     }
+    if let Some(clap_error) = error.downcast_ref::<clap::Error>()
+        && matches!(
+            clap_error.kind(),
+            clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+        )
+    {
+        return (0, Some(Payload::Text(clap_error.to_string())));
+    }
+    let code = if error.is::<rustcue::video_decoder::MissingToolsError>() {
+        4
+    } else if error.is::<clap::Error>()
+        || error.is::<rustcue::errors::InputArgumentsError>()
+        || error.is::<rustcue::errors::InputArgumentsErrorKind>()
+    {
+        2
+    } else {
+        1
+    };
+    let payload = json_mode.then(|| Payload::Json(json_error(&error, code)));
+    print_error_chain(error);
+    (code, payload)
+}
+
+fn main() -> std::process::ExitCode {
+    let no_args = std::env::args_os().len() <= 1;
+    let (code, payload) = if no_args {
+        (2, Some(Payload::Text(usage())))
+    } else {
+        exit_result()
+    };
+    if let Some(payload) = payload
+        && let Err(error) = payload.deliver(std::io::stdout().lock())
+    {
+        if payload.written() {
+            logln!("error: output was written before stdout result delivery failed: {error}");
+        } else {
+            logln!("error: could not deliver result to stdout: {error}");
+        }
+        return std::process::ExitCode::FAILURE;
+    }
+    if no_args {
+        console::wait_if_double_clicked();
+    }
+    std::process::ExitCode::from(code as u8)
 }

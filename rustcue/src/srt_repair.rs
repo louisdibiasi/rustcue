@@ -5,6 +5,8 @@
 //! text is kept. A file that the parser can read must not be repaired: text that looks like a cue
 //! would become one.
 
+use std::borrow::Cow;
+
 /// Characters that make a line look empty without being removed by `str::trim`.
 pub(crate) const INVISIBLE: [char; 2] = ['\u{feff}', '\u{200b}'];
 
@@ -13,7 +15,8 @@ pub(crate) const INVISIBLE: [char; 2] = ['\u{feff}', '\u{200b}'];
 /// * a blank line that is not followed by a new cue is removed, so the text joins the cue before it
 /// * a cue without a number gets the previous number plus one
 pub fn repair(content: &str) -> String {
-    let lines: Vec<&str> = crate::subtitle::lines(content).collect();
+    let records: Vec<_> = crate::subtitle::line_records(content).collect();
+    let lines: Vec<_> = records.iter().map(|&(body, _)| body).collect();
     let mut next_visible = vec![None; lines.len()];
     let mut next = None;
     for (position, line) in lines.iter().enumerate().rev() {
@@ -22,13 +25,13 @@ pub fn repair(content: &str) -> String {
             next = Some(position);
         }
     }
-    let mut output: Vec<String> = Vec::with_capacity(lines.len());
+    let mut output: Vec<(Cow<str>, &str)> = Vec::with_capacity(lines.len());
     let mut last_index: Option<i64> = None;
     let mut position = 0;
 
     while position < lines.len() {
-        let line = lines[position];
-        let at_block_start = output.last().is_none_or(|previous| previous.trim().is_empty());
+        let (line, terminator) = records[position];
+        let at_block_start = output.last().is_none_or(|(body, _)| body.trim().is_empty());
 
         if visible(line).is_empty() {
             let separates = last_index.is_none()
@@ -36,14 +39,18 @@ pub fn repair(content: &str) -> String {
             if separates {
                 if !line.trim().is_empty() {
                     if !at_block_start && next_visible[position].is_some() {
-                        output.push(String::new());
+                        output.push(("".into(), terminator));
+                    } else if terminator.is_empty()
+                        && let Some((_, last_terminator)) = output.last_mut()
+                    {
+                        *last_terminator = "";
                     }
                     position += 1;
                     continue;
                 }
-                output.push(line.to_string());
+                output.push((line.into(), terminator));
             } else if !line.trim().is_empty() {
-                output.push(line.to_string());
+                output.push((line.into(), terminator));
             }
             position += 1;
             continue;
@@ -60,33 +67,43 @@ pub fn repair(content: &str) -> String {
             } else {
                 parse_index(line).expect("checked by cue_timing_position")
             };
-            output.push(if timing_position == position {
-                index.to_string()
+            let (timing, timing_terminator) = records[timing_position];
+            if timing_position == position {
+                let index_terminator = if timing_terminator.is_empty() {
+                    records[..position].last().map_or("\n", |&(_, terminator)| terminator)
+                } else {
+                    timing_terminator
+                };
+                output.push((index.to_string().into(), index_terminator));
             } else {
-                visible(line).to_string()
-            });
-            output.push(visible(lines[timing_position]).to_string());
+                output.push((strip_marker_padding(line).into(), terminator));
+            }
+            output.push((strip_marker_padding(timing).into(), timing_terminator));
             last_index = Some(index);
             position = timing_position + 1;
             continue;
         }
 
-        output.push(line.to_string());
+        output.push((line.into(), terminator));
         position += 1;
     }
 
-    let newline = if content.contains("\r\n") {
-        "\r\n"
-    } else if content.contains('\r') {
-        "\r"
-    } else {
-        "\n"
-    };
-    let mut repaired = output.join(newline);
-    if content.ends_with(['\n', '\r']) {
-        repaired.push_str(newline);
+    let mut repaired = String::with_capacity(content.len());
+    let mut previous_terminator = "";
+    for (body, terminator) in output {
+        if previous_terminator == "\r" && body.is_empty() && terminator == "\n" {
+            // Keep two line breaks when removal of marker padding would join CR and LF.
+            repaired.push('\r');
+        }
+        repaired.push_str(&body);
+        repaired.push_str(terminator);
+        previous_terminator = terminator;
     }
     repaired
+}
+
+fn strip_marker_padding(line: &str) -> &str {
+    if line.contains(INVISIBLE) { visible(line) } else { line }
 }
 
 fn visible(line: &str) -> &str {
@@ -238,5 +255,17 @@ mod tests {
         let expected = "1\r00:00:01,000 --> 00:00:02,000\rA\rB\r\r2\r00:00:03,000 --> 00:00:04,000\rC\r";
 
         assert_eq!(repair(content), expected);
+    }
+
+    #[test]
+    fn inserted_index_uses_its_timing_lines_terminator() {
+        let input = "1\r\n00:00:01,000 --> 00:00:02,000\nA\r\r00:00:03,000 --> 00:00:04,000\nB";
+        assert_eq!(repair(input), input.replace("\r\r00:00:03", "\r\r2\n00:00:03"));
+    }
+
+    #[test]
+    fn marker_repair_keeps_a_blank_after_bare_cr() {
+        let input = "1\r\n00:00:01,000 --> 00:00:02,000\nA\r\u{200b}\n2\r00:00:03,000 --> 00:00:04,000\rB";
+        assert_eq!(repair(input), input.replace("\u{200b}\n", "\r\n"));
     }
 }

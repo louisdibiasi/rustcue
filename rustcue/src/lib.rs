@@ -18,11 +18,13 @@ mod srt_repair;
 mod subtitle;
 mod text_decoding;
 pub mod video_decoder;
+#[cfg(windows)]
+mod windows_replace;
 
 use subparse::timetypes::*;
 use subparse::{SubtitleFormat, get_subtitle_format_err, parse_bytes};
 
-pub use subtitle::{MAX_FPS, MIN_FPS};
+pub use subtitle::{MAX_FPS, MIN_FPS, SubtitleDiagnostic};
 
 pub const PKG_VERSION: Option<&'static str> = option_env!("CARGO_PKG_VERSION");
 pub const PKG_NAME: Option<&'static str> = option_env!("CARGO_PKG_NAME");
@@ -63,7 +65,7 @@ impl ProgressInfo {
 impl ProgressInfo {
     fn init(&mut self, steps: i64) {
         if let Some(init_msg) = &self.init_msg {
-            eprintln!("{}", init_msg);
+            log_stderr(format_args!("{init_msg}"));
         }
         let style = ProgressStyle::with_template("{pos} / {len} [{wide_bar}] {percent}% {per_sec} {eta}")
             .expect("valid progress template");
@@ -168,6 +170,12 @@ pub fn write_data_to_file(path: &Path, d: Vec<u8>) -> std::result::Result<(), Fi
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(write_error(error)),
     };
+    #[cfg(windows)]
+    if existing.is_some() {
+        return windows_replace::Replacement::prepare(&output, &d, false)
+            .and_then(|staged| staged.install(&output, true))
+            .map_err(write_error);
+    }
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(write_error)?;
     file.write_all(&d).map_err(write_error)?;
     if let Some(permissions) = existing {
@@ -336,6 +344,11 @@ impl SubtitleFileHandler {
         self.guessed_encoding
     }
 
+    /// Diagnostics for the parsed subtitle representation.
+    pub fn diagnostics(&self) -> &[SubtitleDiagnostic] {
+        self.text.as_ref().map_or(&[], |text| text.diagnostics.as_slice())
+    }
+
     pub fn can_retime(&self) -> bool {
         self.text.is_some()
     }
@@ -347,6 +360,17 @@ impl SubtitleFileHandler {
     }
 
     pub fn retime(self, corrected: &[TimeSpan], allow_negative_timestamps: bool) -> anyhow::Result<Vec<u8>> {
+        self.retime_with_movement(corrected, allow_negative_timestamps, false)
+            .map(|(data, _)| data)
+    }
+
+    /// Optionally measure the largest movement of a serialized timestamp in milliseconds.
+    pub fn retime_with_movement(
+        self,
+        corrected: &[TimeSpan],
+        allow_negative_timestamps: bool,
+        measure_movement: bool,
+    ) -> anyhow::Result<(Vec<u8>, u128)> {
         use anyhow::Context;
         anyhow::ensure!(
             corrected.len() == self.subparse_timespans.len(),
@@ -354,7 +378,7 @@ impl SubtitleFileHandler {
         );
         self.text
             .context("cannot retime a binary VobSub .sub file; use its matching .idx file")?
-            .write(corrected, allow_negative_timestamps)
+            .write(corrected, allow_negative_timestamps, measure_movement)
     }
 }
 
@@ -692,13 +716,18 @@ pub fn guess_fps_ratio(
     selected
 }
 
+/// Write diagnostics without changing the operation's outcome if stderr is closed.
+pub fn log_stderr(message: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr().lock(), "{message}");
+}
+
 pub fn print_error_chain(error: anyhow::Error) {
-    eprintln!("error: {error}");
+    log_stderr(format_args!("error: {error}"));
     for cause in error.chain().skip(1) {
-        eprintln!("caused by: {cause}");
+        log_stderr(format_args!("caused by: {cause}"));
     }
     if error.backtrace().status() == std::backtrace::BacktraceStatus::Captured {
-        eprintln!("stack trace: {}", error.backtrace());
+        log_stderr(format_args!("stack trace: {}", error.backtrace()));
     }
 }
 

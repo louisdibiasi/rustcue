@@ -671,6 +671,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "webrtc-vad",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

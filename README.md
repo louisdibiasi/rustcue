@@ -41,9 +41,9 @@ rustcue movie.mkv movie.srt movie.fixed.srt
 rustcue english.srt german.srt german.fixed.srt
 ```
 
-The arguments are the reference, the subtitle to fix, and the output file. An existing output file can be replaced. For a video reference, rustcue checks embedded text tracks against audio and uses audio if none passes. Add `--force-audio` to use audio directly.
+The arguments are the reference, the subtitle to fix, and the output file. An existing output file can be replaced. For a video reference, rustcue checks embedded text tracks against audio and uses audio if none passes. Add `--force-audio` to use audio directly with an audio or video reference. Automatic audio selection prefers main tracks over tracks marked as commentary or audio description, then prefers default tracks, fewer channels and lower stream indexes. Use `--index` to select an absolute audio stream index.
 
-Low-confidence results exit with code 3 without writing a file. Use `--allow-low-confidence` to write the result anyway; this also overrides `--max-offset`. The warning remains, and `--dry-run` still writes nothing. In folder mode low-confidence results are skipped. Timing jumps are reported with their positions so you can check nearby cues. Recoverable audio decoding errors also produce a warning.
+Low-confidence results exit with code 3 without writing a file. The `--max-offset` limit applies to the timestamps that would be saved, including zero clamping and format rounding. Use `--allow-low-confidence` to override the refusal. The warning remains, and `--dry-run` still writes nothing. In folder mode low-confidence results are skipped. Timing jumps and timing-shaped SRT dialogue are reported so you can check nearby cues. Recoverable audio decoding errors also produce a warning.
 
 ```sh
 rustcue --list-tracks movie.mkv

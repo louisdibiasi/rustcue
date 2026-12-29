@@ -39,6 +39,58 @@ struct Stream {
     /// `.mkv` does not store the duration in the streams; we have to use `format -> duration` instead
     pub duration: Option<String>,
     pub codec_type: CodecType,
+    #[serde(default)]
+    disposition: Disposition,
+    #[serde(default)]
+    tags: AudioTags,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Disposition {
+    default: u8,
+    comment: u8,
+    visual_impaired: u8,
+    descriptions: u8,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AudioTags {
+    #[serde(alias = "TITLE")]
+    title: Option<String>,
+}
+
+impl Stream {
+    fn rank(&self) -> (bool, bool, Option<usize>, usize) {
+        let disposition = &self.disposition;
+        let ancillary = disposition.comment != 0
+            || disposition.visual_impaired != 0
+            || disposition.descriptions != 0
+            || self.tags.title.as_deref().is_some_and(ancillary_title);
+        (ancillary, disposition.default == 0, self.channels, self.index)
+    }
+}
+
+fn ancillary_title(title: &str) -> bool {
+    let title = title.to_ascii_lowercase();
+    let words: Vec<_> = title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.contains(&"commentary")
+        || words.windows(2).any(|pair| {
+            matches!(
+                pair,
+                ["audio", "description" | "descriptions" | "descriptive"] | ["descriptive", "audio"]
+            )
+        })
+}
+
+fn select_audio(streams: &[Stream], index: Option<usize>) -> Option<&Stream> {
+    match index {
+        Some(index) => streams.iter().find(|stream| stream.index == index),
+        None => streams.iter().min_by_key(|stream| stream.rank()),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -289,7 +341,9 @@ impl VideoDecoderFFmpegBinary {
             OsString::from("-v"),
             OsString::from("error"),
             OsString::from("-show_entries"),
-            OsString::from("format=duration:stream=index,channels,duration,codec_type"),
+            OsString::from(
+                "format=duration:stream=index,channels,duration,codec_type:stream_disposition=default,comment,visual_impaired,descriptions:stream_tags=title",
+            ),
             OsString::from("-of"),
             OsString::from("json"),
             OsString::from(&file_path_buf),
@@ -317,17 +371,13 @@ impl VideoDecoderFFmpegBinary {
             .filter(|s| s.codec_type == CodecType::Audio && s.channels.is_some_and(|channels| channels > 0))
             .collect();
 
-        let best_stream_opt = match audio_index {
-            None => audio_streams.iter().min_by_key(|s| s.channels),
-            Some(ai) => audio_streams.iter().find(|s| s.index == ai),
-        };
-
-        let best_stream = best_stream_opt.ok_or_else(|| DecoderErrorKind::NoAudioStream {
+        let best_stream = select_audio(&audio_streams, audio_index).ok_or_else(|| DecoderErrorKind::NoAudioStream {
             path: file_path.as_ref().into(),
             index: audio_index,
             available: audio_streams.iter().map(|s| s.index).collect(),
         })?;
 
+        crate::log_stderr(format_args!("selected audio stream {}", best_stream.index));
         let ffmpeg_path = ffmpeg_path();
 
         let args: Vec<OsString> = vec![
@@ -502,15 +552,15 @@ impl VideoDecoderFFmpegBinary {
                     .into());
                 }
                 if !diagnostic.trim().is_empty() {
-                    eprintln!("warn: audio decode reported errors; check the result");
+                    crate::log_stderr(format_args!("warn: audio decode reported errors; check the result"));
                 }
                 // Not an error: a track may end before its video, and durations can be estimates.
                 let decoded = total_samples as f64 / 8000.0;
                 if let Some(expected) = duration.filter(|expected| decoded < expected - 1.0) {
-                    eprintln!(
+                    crate::log_stderr(format_args!(
                         "warn: decoded audio ({decoded:.0}s) is shorter than the reported duration ({expected:.0}s); \
                          if the file is incomplete, check the result"
-                    );
+                    ));
                 }
                 if leftover.is_some() {
                     return Err(DecoderErrorKind::IncompleteSample.into());
@@ -724,6 +774,31 @@ mod tests {
                 assert!(message.contains("output exceeds"), "{message}");
             }
         }
+    }
+
+    #[test]
+    fn ranks_default_main_and_ancillary_audio_and_honors_explicit_index() {
+        let metadata: Metadata = serde_json::from_str(
+            r#"{"streams":[
+            {"index":8,"codec_type":"audio","channels":1,"disposition":{"comment":1,"default":1}},
+            {"index":7,"codec_type":"audio","channels":1,"tags":{"TITLE":"English Audio-Description"}},
+            {"index":6,"codec_type":"audio","channels":1},
+            {"index":5,"codec_type":"audio","channels":2,"disposition":{"default":1}},
+            {"index":4,"codec_type":"audio","channels":1}
+        ]}"#,
+        )
+        .unwrap();
+        let streams = &metadata.streams;
+        let selected = |slice, index| select_audio(slice, index).map(|stream| stream.index);
+        assert_eq!(selected(streams, None), Some(5));
+        assert_eq!(selected(&streams[..3], None), Some(6));
+        assert_eq!(selected(&streams[..2], None), Some(8));
+        assert_eq!(selected(&streams[..2], Some(7)), Some(7));
+        assert_eq!(selected(streams, Some(8)), Some(8));
+        assert_eq!(selected(streams, Some(0)), None);
+        assert_eq!(selected(&streams[2..], Some(6)), Some(6));
+        assert!(streams[4].rank() < streams[2].rank());
+        assert!(!ancillary_title("English original audio"));
     }
 
     #[test]

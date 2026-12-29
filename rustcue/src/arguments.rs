@@ -177,13 +177,13 @@ pub fn command() -> Command {
             .value_parser(value_parser!(PathBuf)).conflicts_with_all(["folder", "reference-file", "incorrect-sub-file", "output-file-path"])
             .help("List embedded subtitle tracks and their absolute stream indices"))
         .arg(Arg::new("force-audio").long("force-audio").action(ArgAction::SetTrue).conflicts_with("subtitle-track")
-            .help("Use audio instead of embedded subtitles"))
+            .help("Use audio instead of embedded subtitles. Requires an audio or video reference."))
         .arg(Arg::new("allow-low-confidence").long("allow-low-confidence").action(ArgAction::SetTrue).conflicts_with("folder")
             .help("Write a low-confidence single-file result anyway, including when --max-offset is exceeded; existing output is replaced without a backup"))
         .arg(Arg::new("subtitle-track").long("subtitle-track").value_name("STREAM").conflicts_with_all(["force-audio", "index"])
             .help("Use a specific embedded text subtitle by absolute FFprobe stream index"))
         .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).conflicts_with("folder")
-            .help("Emit a versioned JSON result for a single file"))
+            .help("Emit a versioned JSON result for a single file or track list. Exit 1 if stdout delivery fails."))
         .arg(Arg::new("dry-run").long("dry-run").action(ArgAction::SetTrue)
             .help("Calculate corrections without writing files"))
         .arg(Arg::new("timings").long("timings").action(ArgAction::SetTrue)
@@ -206,7 +206,7 @@ pub fn command() -> Command {
             .long("max-offset")
             .value_name("SECONDS")
             .allow_negative_numbers(true)
-            .help("Treat an alignment that would move any cue by more than this many seconds as low confidence: single-file jobs warn, write nothing and exit with code 3; folder mode skips the file"))
+            .help("Flag results that would move any saved timestamp by more than this many seconds, including clamping and format rounding. Single-file jobs refuse with code 3. Folder mode skips the file."))
         .arg(Arg::new("allow-negative-timestamps")
             .short('n')
             .long("allow-negative-timestamps")
@@ -267,45 +267,37 @@ pub fn command() -> Command {
             .action(ArgAction::SetTrue)
         )
         .arg(Arg::new("index")
-            .help("Use this absolute FFprobe stream index for audio. By default, use the track with the fewest channels.")
+            .help("Use this absolute FFprobe stream index for audio. Automatic selection prefers main audio, then the default flag, fewer channels and lower indexes.")
             .long("index")
             .value_name("STREAM")
         )
-        .after_help("Media references use a suitable embedded text subtitle by default, falling back to audio. --index selects audio; --force-audio restores audio-only selection. Low-confidence results exit 3 without writing; use --allow-low-confidence to write anyway. Folder mode skips low-confidence results. Timing jumps are reported for inspection. The '_' debug input extracts the selected reference; use --force-audio to see detected speech. Formats: SRT, ASS/SSA, VobSub IDX and MicroDVD SUB. Video and audio references require FFmpeg and FFprobe.")
+        .after_help("Media references use a suitable embedded text subtitle by default, falling back to audio. --index selects audio; --force-audio restores audio-only selection. Low-confidence results exit 3 without writing; use --allow-low-confidence to write anyway. Folder mode skips low-confidence results. On Windows, replacement requires preserving the destination metadata. Timing jumps are reported for inspection. The '_' debug input extracts the selected reference; use --force-audio to see detected speech. Formats: SRT, ASS/SSA, VobSub IDX and MicroDVD SUB. Video and audio references require FFmpeg and FFprobe.")
 }
 
 /// Shown instead of an error about missing arguments.
-pub fn print_usage() {
-    println!("rustcue fixes the timing of subtitles by comparing them with a video or with correct subtitles.");
-    println!();
-    println!("Run it from a terminal:");
-    println!();
-    println!("    rustcue <video or correct subtitle file> <subtitle file to fix> <output file>");
-    println!();
-    println!("Example:");
-    println!();
-    println!("    rustcue movie.mkv movie.srt movie.fixed.srt");
-    println!();
-    println!("Fix all subtitles in a folder, with backups:");
-    println!();
-    println!("    rustcue --folder \"D:\\Shows\\Season 1\"");
-    println!();
-    println!("{}", command().render_help());
+pub fn usage() -> String {
+    format!(
+        "rustcue fixes the timing of subtitles by comparing them with a video or with correct subtitles.
+
+Run it from a terminal:
+
+    rustcue <video or correct subtitle file> <subtitle file to fix> <output file>
+
+Example:
+
+    rustcue movie.mkv movie.srt movie.fixed.srt
+
+Fix all subtitles in a folder, with backups:
+
+    rustcue --folder \"D:\\Shows\\Season 1\"
+
+{}\n",
+        command().render_help()
+    )
 }
 
 pub fn parse_args() -> anyhow::Result<(Job, Arguments)> {
-    let matches = match command().try_get_matches() {
-        Ok(matches) => matches,
-        Err(error)
-            if matches!(
-                error.kind(),
-                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
-            ) =>
-        {
-            error.exit()
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let matches = command().try_get_matches()?;
 
     let job = match matches.get_one::<PathBuf>("list-tracks") {
         Some(path) => Job::ListTracks(path.clone()),

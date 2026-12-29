@@ -26,6 +26,7 @@ use crate::audio_alignment::robust_splits;
 use crate::output::{LowConfidence, json_result};
 
 use fitting::{fit_media_timing, has_splits, has_supported_splits, speech_overlap};
+pub(crate) use reference::emit_subtitle_diagnostics;
 pub use reference::{MIN_SPEECH_MS, PreparedReference, prepare_reference_file, warn_about_guessed_encoding};
 use review::{alignment_review, jump_warnings, leaves_gap_over_reference_speech, timing_jumps, verify_audio_timing};
 
@@ -73,6 +74,7 @@ pub fn sync_file(
     let inc_file = SubtitleFileHandler::open_sub_file(incorrect_file_path, args.encoding_inc, args.sub_fps_inc)?;
     let parse_inc_dur = parse_inc_start.elapsed();
     warn_about_guessed_encoding(incorrect_file_path, &inc_file, "encoding-inc");
+    let input_warnings = emit_subtitle_diagnostics(&inc_file, incorrect_file_path, "input");
     let input_encoding = inc_file
         .guessed_encoding()
         .map(|encoding| format!("guessed input encoding: {encoding}"));
@@ -107,6 +109,8 @@ pub fn sync_file(
         InputFileHandler::Video(_) => None,
     };
     let mut synchronized = synchronize(reference_file_path, &ref_file, incorrect_file_path, inc_file, args)?;
+    synchronized.warnings.extend(input_warnings);
+    synchronized.warnings.extend(ref_file.warnings.iter().cloned());
     synchronized.warnings.extend(input_encoding);
     synchronized.warnings.extend(reference_encoding);
     let write_start = Instant::now();
@@ -138,7 +142,7 @@ pub fn sync_file(
     }
     if blocked {
         if !args.dry_run {
-            eprintln!("output not written; use --allow-low-confidence to write it anyway");
+            logln!("output not written; use --allow-low-confidence to write it anyway");
         }
         return Err(LowConfidence(result).into());
     }
@@ -367,14 +371,6 @@ pub fn synchronize(
     let offsets_ms: Vec<i64> = alg_deltas.iter().map(|delta| delta.as_i64() * args.interval).collect();
     let split_count = offsets_ms.windows(2).filter(|pair| pair[0] != pair[1]).count();
     let deltas = alg_deltas_to_timing_deltas(&alg_deltas, args.interval);
-    let max_offset_exceeded = args.max_offset_ms.is_some_and(|limit| {
-        inc_file.timespans().iter().zip(&offsets_ms).any(|(span, offset)| {
-            [span.start.msecs(), span.end.msecs()].into_iter().any(|original| {
-                let scaled = (original as f64 * fps_scaling_factor) as i64;
-                (i128::from(scaled) + i128::from(*offset) - i128::from(original)).unsigned_abs() > limit as u128
-            })
-        })
-    });
     let mut corrected_timespans: Vec<_> = inc_file
         .timespans()
         .iter()
@@ -386,39 +382,32 @@ pub fn synchronize(
             ) + delta
         })
         .collect();
-    let max_offset_review =
-        max_offset_exceeded.then_some("the alignment would move a cue by more than --max-offset seconds");
-    let review = if let (InputFileHandler::Video(video), Some(audio)) = (ref_file, &reference.review_audio) {
-        max_offset_review
-            .or_else(|| {
-                (timing_jumps(&all_spans, &alg_deltas, args.interval).rewind_ms > 0)
-                    .then_some("timing jumps put cues out of order")
-            })
-            .or_else(|| {
-                verify_audio_timing(
-                    audio,
-                    video.timespans(),
-                    inc_file.timespans(),
-                    &corrected_timespans,
-                    &inc_mask,
-                    &offsets_ms,
-                )
-            })
-    } else {
-        alignment_review(&ref_aligner_timespans, final_input, &matched_deltas, args.interval)
-            .or_else(|| reorders_cues(&matched_deltas).then_some("timing jumps put cues out of order"))
-            .or(max_offset_review)
-            .or_else(|| {
-                leaves_gap_over_reference_speech(&ref_aligner_timespans, &all_spans, &alg_deltas, args.interval)
-                    .then_some("the corrected timings leave a gap over reference speech")
-            })
-    };
-    if let Some(reason) = review {
-        eprintln!(
-            "warn: low confidence alignment for '{}': {reason}. Check the result. Try a correctly timed subtitle reference, or use --no-split -g if only a constant delay is expected.",
-            incorrect_file_path.display(),
-        );
-    }
+    let (fit_review, fallback_review, audio_review) =
+        if let (InputFileHandler::Video(video), Some(audio)) = (ref_file, &reference.review_audio) {
+            let fit = (timing_jumps(&all_spans, &alg_deltas, args.interval).rewind_ms > 0)
+                .then_some("timing jumps put cues out of order")
+                .or_else(|| {
+                    verify_audio_timing(
+                        audio,
+                        video.timespans(),
+                        inc_file.timespans(),
+                        &corrected_timespans,
+                        &inc_mask,
+                        &offsets_ms,
+                    )
+                });
+            (fit, None, true)
+        } else {
+            let fit = alignment_review(&ref_aligner_timespans, final_input, &matched_deltas, args.interval)
+                .or_else(|| reorders_cues(&matched_deltas).then_some("timing jumps put cues out of order"));
+            let fallback = fit.is_none()
+                && leaves_gap_over_reference_speech(&ref_aligner_timespans, &all_spans, &alg_deltas, args.interval);
+            (
+                fit,
+                fallback.then_some("the corrected timings leave a gap over reference speech"),
+                false,
+            )
+        };
 
     // group subtitles lines which have the same offset
     let shift_groups: Vec<(AlgTimeDelta, Vec<TimeSpan>)> = get_subtitle_delta_groups(
@@ -455,16 +444,13 @@ pub fn synchronize(
     logln!();
 
     let mut warnings = Vec::new();
-    if let Some(reason) = review {
-        warnings.push(reason.to_string());
-    }
     let starts = |spans: &[TimeSpan]| spans.iter().map(|span| span.start.msecs()).collect::<Vec<_>>();
     for warning in jump_warnings(
         &starts(inc_file.timespans()),
         &offsets_ms,
         &starts(&corrected_timespans),
     ) {
-        eprintln!("warn: {warning}");
+        logln!("warn: {warning}");
         warnings.push(warning);
     }
     if corrected_timespans.iter().any(|ts| ts.start.is_negative()) {
@@ -507,10 +493,35 @@ pub fn synchronize(
 
     let retime_start = Instant::now();
     // incorrect file -> correct file
-    let data = inc_file
-        .retime(&corrected_timespans, args.allow_negative_timestamps)
+    let (data, max_movement) = inc_file
+        .retime_with_movement(
+            &corrected_timespans,
+            args.allow_negative_timestamps,
+            args.max_offset_ms.is_some(),
+        )
         .map_err(|source| TopLevelErrorKind::FailedToGenerateSubtitleData.with_source(source))?;
     sync_timings.retime = retime_start.elapsed();
+
+    let max_offset_review = args
+        .max_offset_ms
+        .filter(|&limit| max_movement > limit as u128)
+        .map(|_| "the serialized timestamps would move a cue by more than --max-offset seconds");
+    let review = if audio_review {
+        max_offset_review.or(fit_review)
+    } else {
+        fit_review.or(max_offset_review).or(fallback_review)
+    };
+    if let Some(reason) = review {
+        logln!(
+            "warn: low confidence alignment for '{}': {reason}. Check the result. Try a correctly timed subtitle reference, or use --no-split -g if only a constant delay is expected.",
+            incorrect_file_path.display(),
+        );
+        warnings.push(reason.to_string());
+    }
+    if let Some(reason) = max_offset_review.filter(|reason| Some(*reason) != review) {
+        logln!("warn: {reason}");
+        warnings.push(reason.to_string());
+    }
 
     Ok(Synchronized {
         data,

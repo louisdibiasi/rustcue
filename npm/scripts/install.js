@@ -5,12 +5,14 @@ const fs = require('node:fs');
 const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
-const { pipeline } = require('node:stream');
+const { Transform } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
 const { execFileSync } = require('node:child_process');
 const { fileURLToPath } = require('node:url');
 
 const MAX_REDIRECTS = 5;
 const IDLE_TIMEOUT_MS = 60_000;
+const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
 
 const TARGET_MAP = {
   'linux:x64': { target: 'x86_64-unknown-linux-gnu', ext: 'tar.gz', bin: 'rustcue' },
@@ -65,11 +67,12 @@ function parseSha256Sums(content, filename) {
   throw new Error(`Checksum entry for ${filename} not found in SHA256SUMS`);
 }
 
-function sha256File(filePath) {
+async function sha256File(filePath) {
   const hash = crypto.createHash('sha256');
-  const data = fs.readFileSync(filePath);
-  hash.update(data);
-  return hash.digest('hex').toLowerCase();
+  for await (const chunk of fs.createReadStream(filePath)) {
+    hash.update(chunk);
+  }
+  return hash.digest('hex');
 }
 
 function verifyDigest(actualHex, expectedHex, filename) {
@@ -94,53 +97,92 @@ function assertSafeUrl(rawUrl, allowFile = false) {
   throw new Error(`Refusing insecure or unsupported URL protocol: ${parsed.protocol} (${rawUrl})`);
 }
 
-function downloadToFile(rawUrl, destPath, { allowFile = false, redirectsLeft = MAX_REDIRECTS } = {}) {
+function archiveLimitError(maxBytes) {
+  return new Error(`Compressed archive exceeds the ${maxBytes}-byte download limit`);
+}
+
+async function saveArchive(source, destPath, maxBytes) {
+  let bytes = 0;
+  const limit = new Transform({
+    transform(chunk, encoding, callback) {
+      bytes += chunk.length;
+      if (bytes > maxBytes) {
+        callback(archiveLimitError(maxBytes));
+      } else {
+        callback(null, chunk);
+      }
+    },
+  });
+  let ownsDestination = false;
+  const output = fs.createWriteStream(destPath, { flags: 'wx' });
+  output.once('open', () => { ownsDestination = true; });
+  try {
+    await pipeline(source, limit, output);
+  } catch (err) {
+    // The pipeline has closed the file stream. Only remove a file we created.
+    if (ownsDestination) await fs.promises.rm(destPath, { force: true });
+    throw err;
+  }
+}
+
+async function downloadToFile(rawUrl, destPath, {
+  allowFile = false,
+  redirectsLeft = MAX_REDIRECTS,
+  maxBytes = MAX_ARCHIVE_BYTES,
+} = {}) {
   const parsed = assertSafeUrl(rawUrl, allowFile);
   if (parsed.protocol === 'file:') {
     const srcPath = fileURLToPath(parsed);
-    fs.copyFileSync(srcPath, destPath);
-    return Promise.resolve();
+    const stat = await fs.promises.stat(srcPath);
+    if (!stat.isFile()) throw new Error('Local archive mirror must point to a regular file');
+    if (stat.size > maxBytes) throw archiveLimitError(maxBytes);
+    return saveArchive(fs.createReadStream(srcPath), destPath, maxBytes);
   }
 
   return new Promise((resolve, reject) => {
+    let response;
     const req = https.get(
       parsed,
       { headers: { 'User-Agent': `rustcue-npm/${readVersion()}` } },
       (res) => {
+        response = res;
         const status = res.statusCode || 0;
         if (status >= 300 && status < 400 && res.headers.location) {
-          res.resume();
+          res.destroy();
           if (redirectsLeft <= 0) {
             reject(new Error(`Too many redirects while downloading ${rawUrl}`));
             return;
           }
-          const nextUrl = new URL(res.headers.location, parsed).toString();
           try {
+            const nextUrl = new URL(res.headers.location, parsed);
             // Never allow redirects to downgrade from HTTPS to HTTP or file:.
-            assertSafeUrl(nextUrl, false);
+            resolve(downloadToFile(nextUrl, destPath, { redirectsLeft: redirectsLeft - 1, maxBytes }));
           } catch (err) {
             reject(err);
-            return;
           }
-          downloadToFile(nextUrl, destPath, { allowFile: false, redirectsLeft: redirectsLeft - 1 }).then(
-            resolve,
-            reject
-          );
           return;
         }
 
         if (status !== 200) {
-          res.resume();
+          res.destroy();
           reject(new Error(`Download failed (${status}) for ${rawUrl}`));
           return;
         }
 
-        // pipeline, unlike pipe, also reports a connection that drops part way through.
-        pipeline(res, fs.createWriteStream(destPath), (err) => (err ? reject(err) : resolve()));
+        const length = res.headers['content-length'];
+        if (/^\d+$/.test(length) && Number(length) > maxBytes) {
+          res.destroy();
+          reject(archiveLimitError(maxBytes));
+          return;
+        }
+        resolve(saveArchive(res, destPath, maxBytes));
       }
     );
 
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (response && !response.destroyed) response.destroy(err);
+      if (!response) reject(err);
+    });
     req.setTimeout?.(IDLE_TIMEOUT_MS, () => req.destroy(new Error(`Download timed out for ${rawUrl}`)));
   });
 }
@@ -225,7 +267,7 @@ async function install({
 
   try {
     await downloadToFile(archiveUrl, archivePath, { allowFile: allowFileBase });
-    const actualHash = sha256File(archivePath);
+    const actualHash = await sha256File(archivePath);
     verifyDigest(actualHash, checksums[file], file);
 
     const binaryPath = extractBinary(archivePath, vendorDir, entry, tempDir);

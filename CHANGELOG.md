@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Preserve Windows owner, group, DACL, DOS flags and named data streams when replacing an existing subtitle. Refuse the replacement if the required metadata cannot be preserved.
+- Apply `--max-offset` to the timestamps that would actually be saved, including zero clamping, FPS scaling and format rounding.
+- Preserve mixed line endings when repairing SRT separators. Report potentially missing cues in SRT dialogue on stderr and in JSON warnings.
+- Exit with code 1 when a required stdout result cannot be delivered. A closed stderr pipe leaves the job's result and exit code intact.
+- Require an audio or video reference for `--force-audio`. Automatic audio selection prefers main tracks, then the default flag, then fewer channels and the lowest stream index.
+- Cap npm release archive downloads and local mirrors at 64 MiB. Verify SHA-256 with streaming reads and clean up partial downloads.
+
 ## 0.5.1
 
 - Fix a missing blank line in an SRT file leaving the next cue at its old time without a warning.

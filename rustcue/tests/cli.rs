@@ -90,6 +90,278 @@ fn offset_and_scene_splits_keep_the_correct_cue_timings() {
 
 const TWO_CUE_REFERENCE: &str = "1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:00:03,000 --> 00:00:04,000\nB\n\n";
 
+#[cfg(windows)]
+#[test]
+fn replacement_preserves_destination_metadata() {
+    use std::os::windows::fs::MetadataExt;
+    let scratch = Scratch::new("destination-metadata");
+    let reference = scratch.file("reference.srt", TWO_CUE_REFERENCE);
+    let original = timed_srt(&[(2000, 3000), (4000, 5000)]);
+    let input = scratch.file("input.srt", &original);
+    for name in ["input.srt", "distinct.srt"] {
+        let destination = scratch.file(name, &original);
+        let powershell = |script: &str| {
+            let output = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .env("RUSTCUE_TEST_FILE", &destination)
+                .output()
+                .unwrap();
+            assert_success(&output);
+            output.stdout
+        };
+        powershell(
+            "$ErrorActionPreference='Stop'; $p=$env:RUSTCUE_TEST_FILE; $acl=[IO.File]::GetAccessControl($p); $acl.SetAccessRuleProtection($true,$false); $rule=New-Object System.Security.AccessControl.FileSystemAccessRule([System.Security.Principal.WindowsIdentity]::GetCurrent().User,'FullControl','Allow'); $acl.SetAccessRule($rule); [IO.File]::SetAccessControl($p,$acl); [IO.File]::SetAttributes($p,'Hidden,System,NotContentIndexed')",
+        );
+        let descriptor =
+            || powershell("$ErrorActionPreference='Stop'; [IO.File]::GetAccessControl($env:RUSTCUE_TEST_FILE).Sddl");
+        let prior = descriptor();
+        let streams: [(&str, &[u8]); 3] = [
+            ("Zone.Identifier", b"[ZoneTransfer]\r\nZoneId=3\r\n"),
+            ("binary", b"\x00\xff\x12"),
+            ("empty", b""),
+        ];
+        for (name, bytes) in streams {
+            fs::write(format!("{}:{name}", destination.display()), bytes).unwrap();
+        }
+        powershell(
+            "$ErrorActionPreference='Stop'; [IO.File]::SetAttributes($env:RUSTCUE_TEST_FILE,'Hidden,System,Archive,NotContentIndexed')",
+        );
+        let flags = fs::metadata(&destination).unwrap().file_attributes();
+        let output = rustcue(&[&reference, &input, &destination], &["--no-split", "-g"]);
+        assert_success(&output);
+        assert_eq!(worst_cue_error(&destination, &[(1000, 2000), (3000, 4000)]), 0);
+        assert_eq!(fs::metadata(&destination).unwrap().file_attributes(), flags);
+        assert_eq!(descriptor(), prior);
+        for (name, bytes) in streams {
+            assert_eq!(fs::read(format!("{}:{name}", destination.display())).unwrap(), bytes);
+        }
+        let original_bytes = fs::read(&destination).unwrap();
+        powershell(
+            "$ErrorActionPreference='Stop'; [IO.File]::SetAttributes($env:RUSTCUE_TEST_FILE,'Hidden,System,NotContentIndexed')",
+        );
+        let refused = rustcue(&[&reference, &reference, &destination], &["--no-split", "-g"]);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("Archive attribute"));
+        assert_eq!(fs::read(&destination).unwrap(), original_bytes);
+        assert_eq!(fs::metadata(&destination).unwrap().file_attributes(), flags & !32);
+        assert_eq!(descriptor(), prior);
+        for (name, bytes) in streams {
+            assert_eq!(fs::read(format!("{}:{name}", destination.display())).unwrap(), bytes);
+        }
+        assert_eq!(
+            fs::read_dir(&scratch.0).unwrap().count(),
+            if name == "input.srt" { 2 } else { 3 }
+        );
+    }
+}
+
+#[test]
+fn offset_limit_includes_negative_clamp() {
+    let scratch = Scratch::new("clamp-limit");
+    let input = scratch.file(
+        "input.srt",
+        "1\n-00:00:01,000 --> 00:00:01,000\nA\n\n2\n00:00:03,000 --> 00:00:04,000\nB\n",
+    );
+    let dest = scratch.path("out.srt");
+    for (extra, code, written) in [
+        (None, 3, false),
+        (Some("--dry-run"), 3, false),
+        (Some("-n"), 0, true),
+        (Some("--allow-low-confidence"), 0, true),
+    ] {
+        let mut flags = vec!["--max-offset", "0", "--json", "--no-split", "-g"];
+        flags.extend(extra);
+        let result = rustcue(&[&input, &input, &dest], &flags);
+        assert_eq!(result.status.code(), Some(code), "{result:?}");
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(json["written"], written);
+        assert_eq!(dest.exists(), written);
+        if extra != Some("-n") {
+            assert!(json["warnings"].to_string().contains("max-offset"));
+        }
+        if written {
+            let expected = if extra == Some("-n") { (-1000, 1000) } else { (0, 2000) };
+            assert_eq!(worst_cue_error(&dest, &[expected, (3000, 4000)]), 0);
+            fs::remove_file(&dest).unwrap();
+        }
+    }
+    fs::write(&dest, "sentinel").unwrap();
+    let result = rustcue(
+        &[&input, &input, &dest],
+        &["--max-offset", "0", "--json", "--no-split", "-g"],
+    );
+    assert_eq!(result.status.code(), Some(3));
+    assert_eq!(fs::read_to_string(dest).unwrap(), "sentinel");
+}
+
+#[test]
+fn offset_limit_includes_ass_rounding() {
+    let scratch = Scratch::new("ass-limit");
+    let reference = scratch.file("reference.srt", &timed_srt(&[(1005, 2005), (4005, 5005)]));
+    for (fraction, limit, code, start) in [
+        ("00", "0.005", 3, ""),
+        ("00", "0.010", 0, "0:00:01.01"),
+        ("000", "0.005", 0, "0:00:01.005"),
+    ] {
+        let input = scratch.file("input.ass", &format!("[Events]\nFormat: Start, End, Text\nDialogue: 0:00:01.{fraction},0:00:02.{fraction},A\nDialogue: 0:00:04.{fraction},0:00:05.{fraction},B\n"));
+        let dest = scratch.file("out.ass", "sentinel");
+        let result = rustcue(
+            &[&reference, &input, &dest],
+            &["--max-offset", limit, "--interval", "1", "--json", "--no-split", "-g"],
+        );
+        assert_eq!(result.status.code(), Some(code), "{result:?}");
+        let actual = fs::read_to_string(dest).unwrap();
+        if code == 3 {
+            assert_eq!(actual, "sentinel");
+        } else {
+            assert!(actual.contains(start), "{actual}");
+        }
+    }
+}
+
+#[test]
+fn srt_repair_retains_mixed_newlines_and_utf16_bom() {
+    let scratch = Scratch::new("mixed-repair");
+    let reference = scratch.file("ref.srt", &timed_srt(&[(2000, 3000), (5000, 6000)]));
+    let source = "1\r\n00:00:01,000 --> 00:00:02,000\nHello\r\n\r\nthere\n\n2\r00:00:04,000 --> 00:00:05,000\rWorld\r";
+    let expected = "1\r\n00:00:02,000 --> 00:00:03,000\nHello\r\nthere\n\n2\r00:00:05,000 --> 00:00:06,000\rWorld\r";
+    for utf16 in [false, true] {
+        let encode = |text: &str| {
+            if utf16 {
+                [0xff, 0xfe]
+                    .into_iter()
+                    .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+                    .collect()
+            } else {
+                text.as_bytes().to_vec()
+            }
+        };
+        let input = scratch.path("input.srt");
+        let dest = scratch.path("out.srt");
+        fs::write(&input, encode(source)).unwrap();
+        assert_success(&rustcue(&[&reference, &input, &dest], &["--no-split", "-g"]));
+        assert_eq!(fs::read(dest).unwrap(), encode(expected));
+    }
+}
+
+#[test]
+fn unnumbered_srt_dialogue_warns_and_stays_unchanged() {
+    let scratch = Scratch::new("unnumbered-diagnostic");
+    let reference = scratch.file("ref.srt", &timed_srt(&[(2000, 3000), (8000, 9000)]));
+    let middle = "00:00:04,000 --> 00:00:05,000";
+    let source = format!("1\n00:00:01,000 --> 00:00:02,000\nA\n{middle}\nB\n\n2\n00:00:07,000 --> 00:00:08,000\nC\n");
+    let dest = scratch.path("out.srt");
+    for dialogue in [middle, "An arrow --> in prose"] {
+        let input = scratch.file("input.srt", &source.replace(middle, dialogue));
+        let result = rustcue(&[&reference, &input, &dest], &["--json", "--no-split", "-g"]);
+        assert_success(&result);
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(json["written"], true);
+        assert_eq!(
+            json["warnings"].to_string().contains("unnumbered cue"),
+            dialogue == middle
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&result.stderr).contains("unnumbered cue"),
+            dialogue == middle
+        );
+        assert!(fs::read_to_string(&dest).unwrap().contains(dialogue));
+        assert_eq!(worst_cue_error(&dest, &[(2000, 3000), (8000, 9000)]), 0);
+    }
+}
+
+#[test]
+fn numbered_srt_diagnostics_are_labelled_in_json_and_stderr() {
+    let scratch = Scratch::new("numbered-diagnostic");
+    let reference = scratch.file(
+        "ambiguous.srt",
+        &TWO_CUE_REFERENCE.replace("\nA\n", "\nA\n8\n00:00:08,000 --> 00:00:09,000\nDialogue\n"),
+    );
+    let clean = scratch.file("clean.srt", TWO_CUE_REFERENCE);
+    for (input, dry) in [(&reference, true), (&reference, false), (&clean, true)] {
+        let dest = scratch.path("out.srt");
+        let mut flags = vec!["--json", "--no-split", "-g"];
+        if dry {
+            flags.push("--dry-run");
+        }
+        let result = rustcue(&[&reference, input, &dest], &flags);
+        assert_success(&result);
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(json["written"], !dry);
+        for (role, count) in [("reference", 1), ("input", usize::from(input == &reference))] {
+            let prefix = format!("{role} SRT dialogue");
+            assert_eq!(json["warnings"].to_string().matches(&prefix).count(), count);
+            assert_eq!(String::from_utf8_lossy(&result.stderr).matches(&prefix).count(), count);
+        }
+    }
+}
+
+#[test]
+fn force_audio_rejects_subtitle_references() {
+    let scratch = Scratch::new("force-audio-subtitle");
+    let input = scratch.file("input.srt", TWO_CUE_REFERENCE);
+    let dest = scratch.file("out.srt", "sentinel");
+    let message = "--force-audio requires a video or audio reference";
+    let result = rustcue(&[&input, &input, &dest], &["--force-audio", "--json", "--dry-run"]);
+    assert_eq!(result.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["status"], "error");
+    assert!(json.to_string().contains(message));
+    let result = rustcue(&[&input, Path::new("_"), &dest], &["--force-audio"]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains(message));
+    assert_eq!(fs::read_to_string(dest).unwrap(), "sentinel");
+}
+
+#[test]
+fn closed_result_and_diagnostic_pipes() {
+    let scratch = Scratch::new("closed-pipes");
+    let reference = scratch.file("ref.srt", TWO_CUE_REFERENCE);
+    let input = scratch.file("input.srt", &timed_srt(&[(2000, 3000), (4000, 5000)]));
+    let dest = scratch.file("out.srt", "sentinel");
+    let run = |flags: &[&str], stdout: bool| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustcue"));
+        cmd.args([&reference, &input, &dest])
+            .args(["--json", "--no-split", "-g"])
+            .args(flags);
+        if stdout {
+            cmd.stdout(writer);
+        } else {
+            cmd.stderr(writer);
+        }
+        cmd.output().unwrap()
+    };
+    for (flags, message) in [
+        (&["--max-offset", "0"][..], "output not written"),
+        (&["--unknown"][..], "unexpected argument"),
+        (&[][..], "output was written"),
+    ] {
+        let result = run(flags, true);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!stderr.contains("panicked") && stderr.contains(message), "{stderr}");
+        if !flags.is_empty() {
+            assert_eq!(fs::read_to_string(&dest).unwrap(), "sentinel");
+        }
+    }
+    assert_eq!(worst_cue_error(&dest, &[(1000, 2000), (3000, 4000)]), 0);
+    let result = run(&["--dry-run"], false);
+    assert_success(&result);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["written"],
+        false
+    );
+    fs::write(&input, "invalid subtitle").unwrap();
+    let result = run(&["--dry-run"], false);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["status"],
+        "error"
+    );
+}
+
 fn timed_srt(cues: &[(i64, i64)]) -> String {
     let timestamp = |ms: i64| {
         format!(
@@ -1089,6 +1361,56 @@ fn selected_audio_keeps_its_position_on_the_video_timeline() {
         })
         .collect();
     assert!(worst_cue_error(&output, &truth) < 150);
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn automatic_audio_prefers_main_over_mono_commentary() {
+    let scratch = Scratch::new("main-audio");
+    let voice = scratch.path("voice.wav");
+    let media = scratch.path("two tracks.mkv");
+    fs::write(&voice, wav_with_speech(&[(1, 3), (5, 7)], 9)).unwrap();
+    let ffmpeg = std::env::var_os("RUSTCUE_FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into());
+    assert_success(
+        &Command::new(ffmpeg)
+            .args(["-v", "error", "-nostdin", "-i"])
+            .arg(&voice)
+            .args(["-itsoffset", "3", "-i"])
+            .arg(&voice)
+            .args([
+                "-map",
+                "0:a",
+                "-map",
+                "1:a",
+                "-ac:a:0",
+                "2",
+                "-c:a",
+                "pcm_s16le",
+                "-disposition:a:0",
+                "default",
+                "-disposition:a:1",
+                "comment",
+                "-metadata:s:a:1",
+                "title=Director Commentary",
+            ])
+            .arg(&media)
+            .output()
+            .unwrap(),
+    );
+
+    let extract = |name, index| {
+        let dest = scratch.path(name);
+        let mut flags = vec!["--force-audio"];
+        if let Some(index) = index {
+            flags.extend(["--index", index]);
+        }
+        assert_success(&rustcue(&[&media, Path::new("_"), &dest], &flags));
+        fs::read(dest).unwrap()
+    };
+    let main = extract("main.srt", Some("0"));
+    let commentary = extract("commentary.srt", Some("1"));
+    assert_ne!(main, commentary);
+    assert_eq!(extract("automatic.srt", None), main);
 }
 
 #[test]

@@ -3,7 +3,10 @@
 use std::path::Path;
 
 use rustcue::errors::InputFileErrorKind;
-use rustcue::{InputFileHandler, ProgressInfo, SubtitleFileHandler, VideoFileHandler, is_subtitle_path, video_decoder};
+use rustcue::{
+    InputFileHandler, ProgressInfo, SubtitleDiagnostic, SubtitleFileHandler, VideoFileHandler, is_subtitle_path,
+    video_decoder,
+};
 
 use crate::arguments::Arguments;
 
@@ -12,6 +15,7 @@ pub const MIN_SPEECH_MS: i64 = 500;
 pub struct PreparedReference {
     pub(super) file: InputFileHandler,
     pub(super) description: String,
+    pub(super) warnings: Vec<String>,
     pub(super) review_audio: Option<VideoFileHandler>,
 }
 
@@ -21,12 +25,17 @@ pub fn prepare_reference_file(
     mut decode_timings: Option<&mut video_decoder::DecodeTimings>,
     verify_audio: bool,
 ) -> anyhow::Result<PreparedReference> {
+    let subtitle_reference = is_subtitle_path(path);
     anyhow::ensure!(
-        args.audio_index.is_none() || !is_subtitle_path(path),
+        !args.force_audio || !subtitle_reference,
+        "--force-audio requires a video or audio reference"
+    );
+    anyhow::ensure!(
+        args.audio_index.is_none() || !subtitle_reference,
         "--index selects an audio stream and requires a video or audio reference"
     );
     anyhow::ensure!(
-        args.subtitle_track.is_none() || !is_subtitle_path(path),
+        args.subtitle_track.is_none() || !subtitle_reference,
         "--subtitle-track requires a media reference"
     );
     let extract_audio = |timings| {
@@ -37,7 +46,7 @@ pub fn prepare_reference_file(
         VideoFileHandler::open_video_file_with_review(path, args.audio_index, progress, timings)
     };
     let mut decoded_audio = None;
-    if !is_subtitle_path(path) && !args.force_audio && args.audio_index.is_none() {
+    if !subtitle_reference && !args.force_audio && args.audio_index.is_none() {
         let selected = crate::embedded::choose(path, args.subtitle_track, |subtitle| {
             let (alignment, review) = decoded_audio
                 .get_or_insert_with(|| extract_audio(decode_timings.take()))
@@ -50,6 +59,7 @@ pub fn prepare_reference_file(
                 let description = format!("embedded subtitle stream {index}");
                 logln!("reference: {description} ({})", path.display());
                 return Ok(PreparedReference {
+                    warnings: emit_subtitle_diagnostics(&subtitles, path, "reference"),
                     file: InputFileHandler::Subtitle(Box::new(subtitles)),
                     description,
                     review_audio: None,
@@ -66,7 +76,7 @@ pub fn prepare_reference_file(
         audio
             .map(|(alignment, review)| (InputFileHandler::Video(alignment), verify_audio.then_some(review)))
             .map_err(|source| InputFileErrorKind::VideoFile(path.to_path_buf()).with_source(source))
-    } else if verify_audio && !is_subtitle_path(path) {
+    } else if verify_audio && !subtitle_reference {
         // Keep both detectors independent and share one PCM stream and one frame boundary.
         extract_audio(decode_timings)
             .map(|(alignment, review)| (InputFileHandler::Video(alignment), Some(review)))
@@ -87,16 +97,19 @@ pub fn prepare_reference_file(
     }
     .map_err(|error| {
         // Checked only now, because starting both tools takes longer than reading a short file.
-        let missing_tools = (!is_subtitle_path(path)).then(video_decoder::check_tools);
+        let missing_tools = (!subtitle_reference).then(video_decoder::check_tools);
         match missing_tools {
             Some(Err(missing)) => missing.into(),
             _ => anyhow::Error::from(error),
         }
     })?;
 
-    if let InputFileHandler::Subtitle(subtitles) = &ref_file {
+    let warnings = if let InputFileHandler::Subtitle(subtitles) = &ref_file {
         warn_about_guessed_encoding(path, subtitles, "encoding-ref");
-    }
+        emit_subtitle_diagnostics(subtitles, path, "reference")
+    } else {
+        Vec::new()
+    };
     ref_file.filter_video_with_min_span_length_ms(MIN_SPEECH_MS);
     match &ref_file {
         InputFileHandler::Subtitle(_) => anyhow::ensure!(
@@ -111,7 +124,7 @@ pub fn prepare_reference_file(
         ),
     }
 
-    let description = if is_subtitle_path(path) {
+    let description = if subtitle_reference {
         "subtitle file".to_string()
     } else if let Some(index) = args.audio_index {
         format!("audio stream {index}")
@@ -122,6 +135,7 @@ pub fn prepare_reference_file(
     Ok(PreparedReference {
         file: ref_file,
         description,
+        warnings,
         review_audio,
     })
 }
@@ -135,4 +149,30 @@ pub fn warn_about_guessed_encoding(path: &Path, subtitles: &SubtitleFileHandler,
         );
         logln!();
     }
+}
+
+pub(crate) fn emit_subtitle_diagnostics(subtitles: &SubtitleFileHandler, path: &Path, role: &str) -> Vec<String> {
+    subtitles
+        .diagnostics()
+        .iter()
+        .map(|issue| {
+            let message = match issue {
+                SubtitleDiagnostic::NumberedSrtTiming if role == "reference" => {
+                    "contains a timing line that could start a numbered cue missing from the reference timing."
+                }
+                SubtitleDiagnostic::NumberedSrtTiming => {
+                    "contains an ambiguous timing line after a number. Add a blank line if it begins a cue."
+                }
+                SubtitleDiagnostic::UnnumberedSrtTiming if role == "reference" => {
+                    "contains a timing line that could start an unnumbered cue missing from the reference timing."
+                }
+                SubtitleDiagnostic::UnnumberedSrtTiming => {
+                    "contains a timing line that could start an unnumbered cue. Check that all cues were retimed."
+                }
+            };
+            let warning = format!("{role} SRT dialogue {message} ({})", path.display());
+            logln!("warn: {warning}");
+            warning
+        })
+        .collect()
 }

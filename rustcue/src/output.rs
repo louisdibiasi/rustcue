@@ -1,6 +1,7 @@
 //! The machine readable side of a run: the JSON result for a single file and the error
 //! shapes that go with the exit codes.
 
+use std::io::{self, Write};
 use std::path::Path;
 
 use crate::arguments::Arguments;
@@ -9,6 +10,25 @@ use crate::single_file::Synchronized;
 #[derive(Debug, thiserror::Error)]
 #[error("low confidence alignment")]
 pub struct LowConfidence(pub serde_json::Value);
+
+pub enum Payload {
+    Json(serde_json::Value),
+    Text(String),
+}
+
+impl Payload {
+    pub fn deliver(&self, mut writer: impl Write) -> io::Result<()> {
+        match self {
+            Self::Json(value) => writeln!(writer, "{value}")?,
+            Self::Text(text) => writer.write_all(text.as_bytes())?,
+        }
+        writer.flush()
+    }
+
+    pub fn written(&self) -> bool {
+        matches!(self, Self::Json(value) if value["written"] == true)
+    }
+}
 
 /// The versioned JSON result that `--json` prints for a single file.
 pub fn json_result(
@@ -42,4 +62,27 @@ pub fn json_error(error: &anyhow::Error, code: i32) -> serde_json::Value {
         "error": format!("{error:#}"),
         "exit_code": code,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn result_delivery_reports_a_failed_flush() {
+        struct BrokenFlush;
+        impl Write for BrokenFlush {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        let result = Payload::Json(serde_json::json!({"written": true}));
+        assert_eq!(
+            result.deliver(BrokenFlush).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
 }

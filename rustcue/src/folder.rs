@@ -3,12 +3,15 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
+#[cfg(any(not(windows), test))]
+use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow};
 use subparse::timetypes::{TimePoint, TimeSpan};
+#[cfg(not(windows))]
 use tempfile::NamedTempFile;
 
 use crate::{is_subtitle_path, lowercase_extension, read_file_to_bytes};
@@ -367,23 +370,29 @@ fn replace_file(path: &Path, original: &[u8], data: &[u8]) -> anyhow::Result<Pat
     anyhow::ensure!(metadata.is_file(), "subtitle is no longer a regular file");
     anyhow::ensure!(!metadata.permissions().readonly(), "subtitle is read-only");
     #[cfg(windows)]
-    let _read_guard = {
-        use std::os::windows::fs::OpenOptionsExt;
-        const SHARE_READ_AND_DELETE: u32 = 0x1 | 0x4;
-        fs::OpenOptions::new()
-            .read(true)
-            .share_mode(SHARE_READ_AND_DELETE)
-            .open(path)
-            .context("cannot lock subtitle against writes")?
-    };
+    {
+        let destination = parent_folder(path)
+            .canonicalize()?
+            .join(path.file_name().context("missing subtitle name")?);
+        let replacement = crate::windows_replace::Replacement::prepare(&destination, data, true)?;
+        let backup = move_to_backup_using(&destination, original, |candidate| {
+            replacement.back_up(&destination, candidate)
+        })?;
+        replacement
+            .install(&destination, false)
+            .map_err(|error| put_back(&backup, &destination, error.into()))?;
+        Ok(path.with_file_name(backup.file_name().expect("backup filename")))
+    }
+    #[cfg(not(windows))]
+    {
+        let replacement = stage_file(parent_folder(path), data)?;
+        replacement.as_file().set_permissions(metadata.permissions())?;
+        replacement.as_file().sync_all()?;
 
-    let replacement = stage_file(parent_folder(path), data)?;
-    replacement.as_file().set_permissions(metadata.permissions())?;
-    replacement.as_file().sync_all()?;
-
-    let backup = move_to_backup(path, original)?;
-    install(replacement, path, &backup)?;
-    Ok(backup)
+        let backup = move_to_backup(path, original)?;
+        install(replacement, path, &backup)?;
+        Ok(backup)
+    }
 }
 
 fn parent_folder(path: &Path) -> &Path {
@@ -393,26 +402,13 @@ fn parent_folder(path: &Path) -> &Path {
 }
 
 /// Renames the file to a new backup name. If its content is not `original` it stays where it is.
+#[cfg(any(not(windows), test))]
 fn move_to_backup(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
     move_to_backup_with_hook(path, original, |_| {})
 }
 
 #[cfg(windows)]
-fn move_noreplace(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileW(existing: *const u16, new: *const u16) -> i32;
-    }
-    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let destination: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: both pointers are NUL-terminated buffers that outlive the call.
-    if unsafe { MoveFileW(source.as_ptr(), destination.as_ptr()) } == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
+use crate::windows_replace::move_noreplace;
 
 #[cfg(not(windows))]
 fn move_noreplace(source: &Path, destination: &Path) -> io::Result<()> {
@@ -421,7 +417,19 @@ fn move_noreplace(source: &Path, destination: &Path) -> io::Result<()> {
     source.persist_noclobber(destination).map_err(|error| error.error)
 }
 
+#[cfg(any(not(windows), test))]
 fn move_to_backup_with_hook(path: &Path, original: &[u8], hook: impl Fn(&Path)) -> anyhow::Result<PathBuf> {
+    move_to_backup_using(path, original, |candidate| {
+        hook(candidate);
+        move_noreplace(path, candidate)
+    })
+}
+
+fn move_to_backup_using(
+    path: &Path,
+    original: &[u8],
+    rename: impl Fn(&Path) -> io::Result<()>,
+) -> anyhow::Result<PathBuf> {
     let metadata = fs::symlink_metadata(path)?;
     anyhow::ensure!(metadata.is_file(), "subtitle is no longer a regular file");
     anyhow::ensure!(!metadata.permissions().readonly(), "subtitle is read-only");
@@ -437,11 +445,12 @@ fn move_to_backup_with_hook(path: &Path, original: &[u8], hook: impl Fn(&Path)) 
                 format!(".bak{number}")
             };
             let candidate = with_suffix(path, &suffix);
-            hook(&candidate);
-            match move_noreplace(path, &candidate) {
+            match rename(&candidate) {
                 Ok(()) => break 'choose candidate,
                 Err(error) => {
-                    if error.kind() != io::ErrorKind::AlreadyExists && candidate.symlink_metadata().is_err() {
+                    if error.kind() != io::ErrorKind::AlreadyExists
+                        && (error.raw_os_error().is_none() || candidate.symlink_metadata().is_err())
+                    {
                         return Err(error.into());
                     }
                 }
@@ -480,6 +489,7 @@ fn finish_failed_backup_rename(backup: &Path, rename_error: io::Error) -> anyhow
 }
 
 /// Gives the new content its final name, unless another program has saved a file there.
+#[cfg(not(windows))]
 fn install(replacement: NamedTempFile, path: &Path, backup: &Path) -> anyhow::Result<()> {
     replacement
         .persist_noclobber(path)
@@ -504,6 +514,7 @@ fn put_back(backup: &Path, path: &Path, error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+#[cfg(not(windows))]
 fn stage_file(parent: &Path, data: &[u8]) -> io::Result<NamedTempFile> {
     let mut file = tempfile::Builder::new().prefix(".rustcue-").tempfile_in(parent)?;
     file.write_all(data)?;
@@ -562,6 +573,87 @@ mod tests {
         assert_ne!(fs::metadata(&backup).unwrap().file_attributes() & 2, 0);
         let _ = put_back(&backup, &path, anyhow!("test restore"));
         assert_ne!(fs::metadata(&path).unwrap().file_attributes() & 2, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replacement_and_backup_keep_windows_metadata() {
+        use std::os::windows::fs::MetadataExt;
+        use std::process::Command;
+
+        let scratch = Scratch::new();
+        let path = scratch.path("movie.srt");
+        for protected in [false, true] {
+            fs::write(&path, "original").unwrap();
+            let powershell = |file: &Path, script: &str| {
+                let output = Command::new("powershell.exe")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                    .env("RUSTCUE_TEST_FILE", file)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                output.stdout
+            };
+            let descriptor = |file: &Path| {
+                powershell(
+                    file,
+                    "$ErrorActionPreference='Stop'; [IO.File]::GetAccessControl($env:RUSTCUE_TEST_FILE).Sddl",
+                )
+            };
+            if protected {
+                powershell(
+                    &path,
+                    "$ErrorActionPreference='Stop'; $p=$env:RUSTCUE_TEST_FILE; $acl=[IO.File]::GetAccessControl($p); $acl.SetAccessRuleProtection($true,$false); $rule=New-Object System.Security.AccessControl.FileSystemAccessRule([System.Security.Principal.WindowsIdentity]::GetCurrent().User,'FullControl','Allow'); $acl.SetAccessRule($rule); [IO.File]::SetAccessControl($p,$acl)",
+                );
+            }
+            powershell(
+                &path,
+                "$ErrorActionPreference='Stop'; [IO.File]::SetAttributes($env:RUSTCUE_TEST_FILE,'Hidden,System,NotContentIndexed')",
+            );
+            let streams: [(&str, &[u8]); 3] = [
+                ("Zone.Identifier", b"[ZoneTransfer]\r\nZoneId=3\r\n"),
+                ("binary", b"\xff\0\x80"),
+                ("empty", b""),
+            ];
+            let stream = |file: &Path, name| format!("{}:{name}", file.display());
+            for (name, payload) in streams {
+                fs::write(stream(&path, name), payload).unwrap();
+            }
+            let expected_security = descriptor(&path);
+            let expected_flags = fs::metadata(&path).unwrap().file_attributes();
+            let backup = replace_file(&path, b"original", b"corrected").unwrap();
+            for (file, primary) in [(&path, "corrected"), (&backup, "original")] {
+                assert_eq!(fs::read_to_string(file).unwrap(), primary);
+                assert_eq!(descriptor(file), expected_security);
+                assert_eq!(fs::metadata(file).unwrap().file_attributes(), expected_flags);
+                for (name, payload) in streams {
+                    assert_eq!(fs::read(stream(file, name)).unwrap(), payload);
+                }
+            }
+            fs::remove_file(&path).unwrap();
+            fs::remove_file(&backup).unwrap();
+        }
+        assert!(scratch.names().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn named_stream_copy_failure_leaves_no_backup_or_stage() {
+        let scratch = Scratch::new();
+        let path = scratch.path("movie.srt");
+        fs::write(&path, "original").unwrap();
+        let stream = format!("{}:busy", path.display());
+        let mut stream_writer = fs::File::create(&stream).unwrap();
+        stream_writer.write_all(b"stream payload").unwrap();
+        let error = replace_file(&path, b"original", b"corrected").unwrap_err();
+        assert!(
+            error.to_string().contains("cannot preserve Windows subtitle metadata"),
+            "{error:#}"
+        );
+        assert_eq!(scratch.names(), ["movie.srt"]);
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        drop(stream_writer);
+        assert_eq!(fs::read(stream).unwrap(), b"stream payload");
     }
 
     type PlannedNames = (Vec<(String, Vec<String>)>, Vec<(String, String)>);
@@ -889,11 +981,22 @@ mod tests {
         let scratch = Scratch::new();
         let path = scratch.path("a.srt");
         fs::write(&path, "original").unwrap();
+        #[cfg(not(windows))]
         let replacement = stage_file(scratch.0.path(), b"synced").unwrap();
+        #[cfg(windows)]
+        let destination = scratch.0.path().canonicalize().unwrap().join("a.srt");
+        #[cfg(windows)]
+        let replacement = crate::windows_replace::Replacement::prepare(&destination, b"synced", true).unwrap();
 
         let backup = move_to_backup(&path, b"original").unwrap();
         fs::write(&path, "edited").unwrap();
+        #[cfg(not(windows))]
         let error = install(replacement, &path, &backup).unwrap_err();
+        #[cfg(windows)]
+        let error = replacement
+            .install(&destination, false)
+            .map_err(|error| put_back(&backup, &path, error.into()))
+            .unwrap_err();
 
         assert!(format!("{error:#}").contains("another program saved"), "{error:#}");
         assert_eq!(scratch.names(), ["a.srt", "a.srt.bak"]);

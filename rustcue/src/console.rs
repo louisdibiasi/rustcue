@@ -4,7 +4,7 @@
 /// anything can be read. Returns at once when run from a terminal or a script.
 #[cfg(windows)]
 pub fn wait_if_double_clicked() {
-    use std::io::IsTerminal;
+    use std::io::{IsTerminal, Write};
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -21,8 +21,7 @@ pub fn wait_if_double_clicked() {
 
     // A shell that started rustcue is attached to the same console, so the count is higher then.
     if attached_processes == 1 {
-        println!();
-        println!("Press Enter to close this window.");
+        let _ = writeln!(std::io::stdout().lock(), "\nPress Enter to close this window.");
         // The window is about to close either way, so a read error needs no handling.
         let _ = std::io::stdin().read_line(&mut String::new());
     }

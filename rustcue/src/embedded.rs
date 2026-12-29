@@ -124,16 +124,18 @@ fn is_text(stream: &Stream) -> bool {
             Some("subrip" | "ass" | "ssa" | "mov_text" | "webvtt")
         )
 }
-pub fn list(path: &Path, json: bool) -> anyhow::Result<Option<serde_json::Value>> {
+pub fn list(path: &Path, json: bool) -> anyhow::Result<Option<crate::output::Payload>> {
+    use crate::output::Payload;
     let metadata = probe(&local_media_path(path)?)?;
     let tracks: Vec<_> = metadata.streams.iter().filter(|s| s.codec_type.as_deref() == Some("subtitle")).map(|s| serde_json::json!({"index":s.index,"codec":s.codec_name,"language":s.tags.language,"title":s.tags.title,"forced":s.disposition.forced != 0,"default":s.disposition.default != 0,"supported":is_text(s)})).collect();
     if json {
-        return Ok(Some(serde_json::json!({"schema_version":1,"tracks":tracks})));
+        return Ok(Some(Payload::Json(
+            serde_json::json!({"schema_version":1,"tracks":tracks}),
+        )));
     }
-    for s in &tracks {
-        println!("{}", s);
-    }
-    Ok(None)
+    Ok(Some(Payload::Text(
+        tracks.iter().map(|track| format!("{track}\n")).collect(),
+    )))
 }
 
 fn extract(path: &Path, index: usize) -> anyhow::Result<SubtitleFileHandler> {

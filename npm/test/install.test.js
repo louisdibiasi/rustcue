@@ -175,4 +175,51 @@ test('downloadToFile rejects when the connection drops mid-download', async (t) 
   ]);
 
   assert.match(outcome, /connection lost/);
+  assert.equal(fs.existsSync(path.join(tmp, 'file')), false);
+});
+
+test('download bounds declared and actual bytes, including after redirects', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rustcue-test-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const dest = path.join(tmp, 'archive');
+  let headers;
+  let chunks;
+  t.mock.method(https, 'get', (url, options, onResponse) => {
+    const response = new PassThrough();
+    const redirects = url.pathname === '/redirect';
+    response.statusCode = redirects ? 302 : 200;
+    response.headers = redirects ? { location: '/archive' } : headers;
+    setImmediate(() => {
+      onResponse(response);
+      for (const chunk of chunks) response.write(chunk);
+      response.end();
+    });
+    return new EventEmitter();
+  });
+  const download = () => downloadToFile('https://example.test/redirect', dest, { maxBytes: 4 });
+  for (headers of [{}, { 'content-length': '2' }, { 'content-length': '5' }]) {
+    chunks = ['ab', 'cd', 'e'];
+    await assert.rejects(download(), /archive.*limit/i);
+    assert.equal(fs.existsSync(dest), false);
+  }
+  headers = { 'content-length': '4' };
+  chunks = ['ab', 'cd'];
+  await download();
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'abcd');
+  await assert.rejects(download(), /EEXIST/);
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'abcd');
+});
+
+test('download bounds opt-in file mirrors', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rustcue-test-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const dest = path.join(tmp, 'download');
+  const source = path.join(tmp, 'archive');
+  fs.writeFileSync(source, 'abcd');
+  const url = pathToFileURL(source);
+  await assert.rejects(async () => downloadToFile(url, dest), /unsupported/);
+  await assert.rejects(downloadToFile(url, dest, { allowFile: true, maxBytes: 3 }), /archive.*limit/i);
+  assert.equal(fs.existsSync(dest), false);
+  await downloadToFile(url, dest, { allowFile: true, maxBytes: 4 });
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'abcd');
 });
