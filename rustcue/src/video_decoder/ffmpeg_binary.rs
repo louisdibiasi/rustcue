@@ -72,18 +72,25 @@ impl Stream {
 }
 
 fn ancillary_title(title: &str) -> bool {
-    let title = title.to_ascii_lowercase();
-    let words: Vec<_> = title
+    let words = title
         .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
-    words.contains(&"commentary")
-        || words.windows(2).any(|pair| {
-            matches!(
-                pair,
-                ["audio", "description" | "descriptions" | "descriptive"] | ["descriptive", "audio"]
-            )
-        })
+        .filter(|word| !word.is_empty());
+    let mut previous = "";
+    for word in words {
+        let audio = word.eq_ignore_ascii_case("audio");
+        let descriptive = word.eq_ignore_ascii_case("descriptive");
+        if word.eq_ignore_ascii_case("commentary")
+            || (audio && previous.eq_ignore_ascii_case("descriptive"))
+            || (previous.eq_ignore_ascii_case("audio")
+                && (descriptive
+                    || word.eq_ignore_ascii_case("description")
+                    || word.eq_ignore_ascii_case("descriptions")))
+        {
+            return true;
+        }
+        previous = word;
+    }
+    false
 }
 
 fn select_audio(streams: &[Stream], index: Option<usize>) -> Option<&Stream> {
@@ -310,6 +317,25 @@ fn stop_child(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+fn decode_pcm<'a>(mut bytes: &[u8], samples: &'a mut [i16], leftover: &mut Option<u8>) -> &'a [i16] {
+    let mut first_sample = 0;
+    if let (Some(prev), Some((&first, rest))) = (*leftover, bytes.split_first()) {
+        samples[0] = i16::from_le_bytes([prev, first]);
+        bytes = rest;
+        first_sample = 1;
+        *leftover = None;
+    }
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    let decoded = &mut samples[..first_sample + pairs.len()];
+    for (sample, &pair) in decoded[first_sample..].iter_mut().zip(pairs) {
+        *sample = i16::from_le_bytes(pair);
+    }
+    if let Some(&tail) = remainder.first() {
+        *leftover = Some(tail);
+    }
+    decoded
+}
+
 impl VideoDecoderFFmpegBinary {
     /// Samples are pushed in 8kHz mono/single-channel format.
     pub fn decode<T>(
@@ -352,15 +378,14 @@ impl VideoDecoderFFmpegBinary {
         let ffprobe_path = ffprobe_path();
 
         let ffprobe_start = timings.is_some().then(Instant::now);
-        let metadata: Metadata =
-            Self::get_metadata(file_path_buf.clone(), ffprobe_path.clone(), &args).map_err(|source| {
-                DecoderErrorKind::ExtractingMetadataFailed {
-                    file_path: file_path_buf.clone(),
-                    cmd_path: ffprobe_path.clone(),
-                    args,
-                }
-                .with_source(source)
-            })?;
+        let metadata: Metadata = Self::get_metadata(&file_path_buf, &ffprobe_path, &args).map_err(|source| {
+            DecoderErrorKind::ExtractingMetadataFailed {
+                file_path: file_path_buf.clone(),
+                cmd_path: ffprobe_path.clone(),
+                args,
+            }
+            .with_source(source)
+        })?;
         if let (Some(t), Some(start)) = (timings.as_deref_mut(), ffprobe_start) {
             t.ffprobe += start.elapsed();
         }
@@ -422,33 +447,27 @@ impl VideoDecoderFFmpegBinary {
 
         progress_handler.init(num_samples);
 
-        Self::extract_audio_stream(
-            receiver,
-            progress_handler,
-            ffmpeg_path.clone(),
-            &args,
-            timings,
-            duration,
+        Self::extract_audio_stream(receiver, progress_handler, &ffmpeg_path, &args, timings, duration).map_err(
+            |source| {
+                DecoderErrorKind::FailedExtractingAudio {
+                    file_path: file_path_buf.clone(),
+                    cmd_path: ffmpeg_path.clone(),
+                    args,
+                }
+                .with_source(source)
+            },
         )
-        .map_err(|source| {
-            DecoderErrorKind::FailedExtractingAudio {
-                file_path: file_path_buf.clone(),
-                cmd_path: ffmpeg_path.clone(),
-                args,
-            }
-            .with_source(source)
-        })
     }
 
     fn extract_audio_stream<T>(
         mut receiver: impl super::AudioReceiver<Output = T>,
         mut progress_handler: impl super::ProgressHandler,
-        ffmpeg_path: PathBuf,
+        ffmpeg_path: &Path,
         args: &[OsString],
         mut timings: Option<&mut super::DecodeTimings>,
         duration: Option<f64>,
     ) -> Result<T, DecoderError> {
-        let mut ffmpeg_process: Child = Command::new(ffmpeg_path.clone())
+        let mut ffmpeg_process: Child = Command::new(ffmpeg_path)
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
@@ -456,7 +475,7 @@ impl VideoDecoderFFmpegBinary {
             .spawn()
             .map_err(|source| {
                 DecoderErrorKind::FailedSpawningSubprocess {
-                    path: ffmpeg_path.clone(),
+                    path: ffmpeg_path.to_path_buf(),
                     args: args.to_vec(),
                 }
                 .with_source(source)
@@ -467,7 +486,7 @@ impl VideoDecoderFFmpegBinary {
 
         let track_timings = timings.is_some();
         let mut data: Vec<u8> = vec![0u8; STDOUT_BUFFER_BYTES];
-        let mut samples: Vec<i16> = Vec::with_capacity(STDOUT_BUFFER_BYTES / 2 + 1);
+        let mut sample_buffer = vec![0; STDOUT_BUFFER_BYTES / 2 + 1];
         let mut leftover: Option<u8> = None;
         let mut total_samples: i64 = 0;
         let mut reported_steps: i64 = 0;
@@ -487,24 +506,10 @@ impl VideoDecoderFFmpegBinary {
             }
 
             let vad_start = track_timings.then(Instant::now);
-            samples.clear();
-            let mut slice = &data[..read_bytes];
-            if let Some(prev) = leftover.take() {
-                if let Some((&first, rest)) = slice.split_first() {
-                    samples.push(i16::from_le_bytes([prev, first]));
-                    slice = rest;
-                } else {
-                    leftover = Some(prev);
-                }
-            }
-            let (pairs, remainder) = slice.as_chunks::<2>();
-            samples.extend(pairs.iter().copied().map(i16::from_le_bytes));
-            if let Some(&tail) = remainder.first() {
-                leftover = Some(tail);
-            }
+            let samples = decode_pcm(&data[..read_bytes], &mut sample_buffer, &mut leftover);
 
             if !samples.is_empty() {
-                receiver.push_samples(&samples).map_err(|source| {
+                receiver.push_samples(samples).map_err(|source| {
                     stop_child(&mut ffmpeg_process);
                     DecoderErrorKind::AudioSegmentProcessingFailed.with_source(source)
                 })?;
@@ -525,7 +530,7 @@ impl VideoDecoderFFmpegBinary {
             .wait()
             .map_err(|source| {
                 DecoderErrorKind::WaitingForProcessFailed {
-                    cmd_path: ffmpeg_path.clone(),
+                    cmd_path: ffmpeg_path.to_path_buf(),
                 }
                 .with_source(source)
             })?
@@ -572,7 +577,7 @@ impl VideoDecoderFFmpegBinary {
             }
             code @ Some(_) | code @ None => {
                 let error_code_err: DecoderErrorKind = DecoderErrorKind::ProcessErrorCode {
-                    cmd_path: ffmpeg_path,
+                    cmd_path: ffmpeg_path.to_path_buf(),
                     code,
                 };
 
@@ -590,8 +595,8 @@ impl VideoDecoderFFmpegBinary {
         }
     }
 
-    fn get_metadata(file_path: PathBuf, ffprobe_path: PathBuf, args: &[OsString]) -> Result<Metadata, DecoderError> {
-        let mut child = Command::new(ffprobe_path.clone())
+    fn get_metadata(file_path: &Path, ffprobe_path: &Path, args: &[OsString]) -> Result<Metadata, DecoderError> {
+        let mut child = Command::new(ffprobe_path)
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
@@ -599,7 +604,7 @@ impl VideoDecoderFFmpegBinary {
             .spawn()
             .map_err(|source| {
                 DecoderErrorKind::FailedSpawningSubprocess {
-                    path: ffprobe_path.clone(),
+                    path: ffprobe_path.to_path_buf(),
                     args: args.to_vec(),
                 }
                 .with_source(source)
@@ -637,7 +642,7 @@ impl VideoDecoderFFmpegBinary {
             let stderr: String = String::from_utf8_lossy(&errors).to_string().trim_end().to_string();
 
             let err = DecoderErrorKind::ProcessErrorCode {
-                cmd_path: ffprobe_path.clone(),
+                cmd_path: ffprobe_path.to_path_buf(),
                 code: status.code(),
             };
 
@@ -651,8 +656,12 @@ impl VideoDecoderFFmpegBinary {
         let stdout =
             from_utf8(&data).map_err(|source| DecoderErrorKind::FailedToDecodeVideoStreamInfo.with_source(source))?;
 
-        let metadata: Metadata = serde_json::from_str(stdout)
-            .map_err(|source| DecoderErrorKind::DeserializingMetadataFailed { path: file_path }.with_source(source))?;
+        let metadata: Metadata = serde_json::from_str(stdout).map_err(|source| {
+            DecoderErrorKind::DeserializingMetadataFailed {
+                path: file_path.to_path_buf(),
+            }
+            .with_source(source)
+        })?;
 
         Ok(metadata)
     }
@@ -664,6 +673,43 @@ mod tests {
     use std::io::Write;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn pcm_conversion_keeps_signed_samples_across_odd_reads() {
+        let bytes = [0xff, 0xff, 0, 0x80, 0x34, 0x12, 0xff, 0x7f, 0, 0, 0x35];
+        for chunk_size in 1..=bytes.len() {
+            let mut samples = [0; 6];
+            let mut leftover = None;
+            let mut decoded = Vec::new();
+            for chunk in bytes.chunks(chunk_size) {
+                decoded.extend_from_slice(decode_pcm(chunk, &mut samples, &mut leftover));
+            }
+            assert_eq!(decoded, [-1, i16::MIN, 0x1234, i16::MAX, 0], "chunk size {chunk_size}");
+            assert_eq!(leftover, Some(0x35));
+        }
+    }
+
+    #[test]
+    fn ancillary_titles_use_ascii_word_boundaries() {
+        for title in [
+            "COMMENTARY",
+            "Audio---Description",
+            "Descriptive AUDIO",
+            "áCommentary",
+            "Audio descriptions",
+        ] {
+            assert!(ancillary_title(title), "{title}");
+        }
+        for title in [
+            "Noncommentary",
+            "audio2 description",
+            "descriptive sampled audio",
+            "audio descripción",
+            "",
+        ] {
+            assert!(!ancillary_title(title), "{title}");
+        }
+    }
 
     /// Returns the number of samples received.
     struct CountingReceiver(usize);
@@ -690,7 +736,7 @@ mod tests {
             sender.send(VideoDecoderFFmpegBinary::extract_audio_stream(
                 CountingReceiver(0),
                 crate::NoProgressInfo {},
-                std::env::current_exe().unwrap(),
+                &std::env::current_exe().unwrap(),
                 &args,
                 None,
                 None,
@@ -766,7 +812,7 @@ mod tests {
             if stderr {
                 args.extend(["--skip".into(), "stderr-test".into()]);
             }
-            let error = VideoDecoderFFmpegBinary::get_metadata("media".into(), exe.clone(), &args).unwrap_err();
+            let error = VideoDecoderFFmpegBinary::get_metadata(Path::new("media"), &exe, &args).unwrap_err();
             let message = format!("{:#}", anyhow::Error::new(error));
             if stderr {
                 assert!(message.len() < 70_000, "stderr was not bounded");
@@ -857,7 +903,7 @@ mod tests {
         let error = VideoDecoderFFmpegBinary::extract_audio_stream(
             FailingReceiver,
             crate::NoProgressInfo {},
-            std::env::current_exe().unwrap(),
+            &std::env::current_exe().unwrap(),
             &args,
             None,
             None,

@@ -123,23 +123,28 @@ pub fn prepare_time_spans(v: &[TimeSpan]) -> (Vec<TimeSpan>, Vec<usize>) {
         return (Vec::new(), Vec::new());
     }
 
-    let operations = [
-        prepare_spans_sorted,
-        prepare_spans_non_overlapping,
-        prepare_spans_nonzero,
-    ];
-    let mut mapping: Vec<usize> = (0..v.len()).collect();
-    let mut result: Vec<TimeSpan> = v.to_vec();
-    for &operation in &operations {
-        let (new_result, new_mapping) = (operation)(&result);
-        if new_result.is_empty() {
-            return (Vec::new(), Vec::new());
-        }
-        mapping = mapping.iter().map(|&i| new_mapping[i]).collect();
-        result = new_result;
+    if v.windows(2).all(|pair| pair[0].end() <= pair[1].start()) && v.iter().all(|span| span.len() > TimeDelta::zero())
+    {
+        return (v.to_vec(), (0..v.len()).collect());
     }
 
-    (result, mapping)
+    let (sorted, mut mapping) = prepare_spans_sorted(v);
+    let (merged, merged_indices) = prepare_spans_non_overlapping(&sorted);
+    for index in &mut mapping {
+        *index = merged_indices[*index];
+    }
+    if merged.iter().all(|span| span.len() > TimeDelta::zero()) {
+        return (merged, mapping);
+    }
+
+    let (nonzero, nonzero_indices) = prepare_spans_nonzero(&merged);
+    if nonzero.is_empty() {
+        return (nonzero, Vec::new());
+    }
+    for index in &mut mapping {
+        *index = nonzero_indices[*index];
+    }
+    (nonzero, mapping)
 }
 
 #[cfg(test)]

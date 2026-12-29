@@ -181,14 +181,6 @@ pub struct RatingBuffer {
 
 impl RatingBuffer {
     #[inline]
-    pub fn into_iter(self) -> RatingIterator<impl RI> {
-        RatingIterator::<_> {
-            start: self.start,
-            iter: self.buffer.into_iter(),
-        }
-    }
-
-    #[inline]
     pub fn iter(&self) -> RatingIterator<std::iter::Cloned<impl Iterator<Item = &RatingSegment>>> {
         RatingIterator::<_> {
             start: self.start,
@@ -199,16 +191,6 @@ impl RatingBuffer {
     #[inline]
     pub fn first_end_point(&self) -> Option<Point> {
         self.buffer.first().map(|rating_segment| rating_segment.end_point)
-    }
-
-    #[inline]
-    pub fn end(&self) -> Option<Point> {
-        self.buffer.last().map(|rating_segment| rating_segment.end_point)
-    }
-
-    #[inline]
-    pub fn start(&self) -> Point {
-        self.start
     }
 
     #[inline]
@@ -268,16 +250,6 @@ impl<D> FullSegment<D> {
             data: self.data,
         }
     }
-
-    #[inline]
-    pub fn start_point(self) -> Point {
-        self.span.start
-    }
-
-    #[inline]
-    pub fn end_point(self) -> Point {
-        self.span.end
-    }
 }
 
 #[derive(Debug)]
@@ -289,10 +261,8 @@ where
     iter: I,
 }
 
-impl<D, I> FullSegmentIterator<D, I>
-where
-    I: Iterator<Item = FullSegment<D>>,
-{
+#[cfg(test)]
+impl<D, I: Iterator<Item = FullSegment<D>>> FullSegmentIterator<D, I> {
     pub fn into_iter(self) -> I {
         self.iter
     }
@@ -341,25 +311,6 @@ where
     }
 
     #[inline]
-    pub fn into_iter(self) -> I {
-        self.iter
-    }
-
-    #[inline]
-    pub fn shift(self, t: TimeDelta) -> SegmentIterator<D, impl SI<D>> {
-        SegmentIterator::<D, _> {
-            start: self.start + t,
-            iter: self.iter.map(
-                #[inline]
-                move |mut segment: Segment<D>| {
-                    segment.end_point += t;
-                    segment
-                },
-            ),
-        }
-    }
-
-    #[inline]
     pub fn shift_simple(self, t: TimeDelta) -> SegmentIterator<D, impl SI<D>> {
         SegmentIterator::<D, _> {
             start: self.start,
@@ -388,33 +339,11 @@ impl<D, I: FullSegments<D>> FullSegmentIterator<D, I> {
 }
 
 pub type OffsetSegment = Segment<OffsetInfo>;
-impl OffsetSegment {
-    #[inline]
-    pub fn start_offset(&self) -> Offset {
-        self.data.start_offset()
-    }
-
-    #[inline]
-    pub fn end_offset(&self, len: PointDiff) -> Offset {
-        self.data.end_offset(len)
-    }
-}
-
 pub type OffsetFullSegment = FullSegment<OffsetInfo>;
 impl OffsetFullSegment {
     #[inline]
     pub fn exclusive_end_offset(self) -> Offset {
         self.data.exclusive_end_offset(self.span.len())
-    }
-
-    #[inline]
-    pub fn start_offset(self) -> Offset {
-        self.data.start_offset()
-    }
-
-    #[inline]
-    pub fn end_offset(self) -> Offset {
-        self.data.end_offset(self.span.len())
     }
 }
 
@@ -480,11 +409,6 @@ impl DualFullSegment {
     }
 
     #[inline]
-    pub fn start_offset(&self) -> Offset {
-        self.data.offset_info.offset
-    }
-
-    #[inline]
     pub fn end_rating(&self) -> Rating {
         Rating::add_mul(
             self.data.rating_info.rating,
@@ -510,9 +434,6 @@ impl<T, D> SI<D> for T where T: Iterator<Item = Segment<D>> {}
 pub trait RI: Iterator<Item = RatingSegment> {}
 impl<T> RI for T where T: Iterator<Item = RatingSegment> {}
 
-pub trait PI: Iterator<Item = OffsetSegment> {}
-impl<T> PI for T where T: Iterator<Item = OffsetSegment> {}
-
 pub trait DI: Iterator<Item = DualSegment> {}
 impl<T> DI for T where T: Iterator<Item = DualSegment> {}
 
@@ -521,9 +442,6 @@ impl<T, D> FullSegments<D> for T where T: Iterator<Item = FullSegment<D>> {}
 
 pub trait FullRatings: Iterator<Item = RatingFullSegment> {}
 impl<T> FullRatings for T where T: Iterator<Item = RatingFullSegment> {}
-
-pub trait FullOffsets: Iterator<Item = OffsetFullSegment> {}
-impl<T> FullOffsets for T where T: Iterator<Item = OffsetFullSegment> {}
 
 pub trait FullDualSegments: Iterator<Item = DualFullSegment> {}
 impl<T> FullDualSegments for T where T: Iterator<Item = DualFullSegment> {}
@@ -562,7 +480,8 @@ impl<I: DI> DualIterator<I> {
     }
 
     #[inline]
-    pub fn save_separate(self, epsilon: RatingDelta) -> SeparateDualBuffer {
+    pub fn save_separate(self, epsilon: RatingDelta, mut rating_scratch: Vec<RatingSegment>) -> SeparateDualBuffer {
+        rating_scratch.clear();
         let (rating_buffer, offset_buffer): (Vec<RatingSegment>, Vec<OffsetSegment>) = into_push_iter(
             self.iter,
             dual_push_iter(
@@ -571,7 +490,7 @@ impl<I: DI> DualIterator<I> {
                     discard_start_times_push_iter(aggressive_simplifiy_ratings_push_iter(
                         self.start,
                         epsilon,
-                        discard_start_times_push_iter(collect_to_vec_push_iter()),
+                        discard_start_times_push_iter(CollectToVecPushIterator { v: rating_scratch }),
                     )),
                 )),
                 only_offsets_push_iter(simplifiy_offsets_push_iter(
@@ -605,26 +524,8 @@ impl<I: DI> DualIterator<I> {
     }
 }
 
-pub type OffsetIterator<I> = SegmentIterator<OffsetInfo, I>;
-impl<I: PI> OffsetIterator<I> {
-    #[inline]
-    pub fn save(self) -> OffsetBuffer {
-        OffsetBuffer {
-            start: self.start,
-            buffer: self.iter.collect(),
-        }
-    }
-}
-
 pub type RatingIterator<I> = SegmentIterator<RatingInfo, I>;
 impl<I: RI> RatingIterator<I> {
-    #[inline]
-    pub fn save(self) -> RatingBuffer {
-        RatingBuffer {
-            start: self.start,
-            buffer: self.iter.collect(),
-        }
-    }
     #[inline]
     pub fn extend_to(self, end_point: Point) -> RatingIterator<impl RI> {
         RatingIterator {
@@ -821,53 +722,8 @@ pub struct OffsetBuffer {
 
 impl OffsetBuffer {
     #[inline]
-    pub fn into_iter(self) -> OffsetIterator<impl PI> {
-        OffsetIterator::<_> {
-            start: self.start,
-            iter: self.buffer.into_iter(),
-        }
-    }
-
-    #[inline]
-    pub fn iter(&self) -> OffsetIterator<std::iter::Cloned<impl Iterator<Item = &OffsetSegment>>> {
-        OffsetIterator::<_> {
-            start: self.start,
-            iter: self.buffer.iter().cloned(),
-        }
-    }
-
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.buffer.len()
-    }
-
-    #[inline]
     pub fn end_point(&self) -> Option<Point> {
         self.buffer.last().map(|rating_segment| rating_segment.end_point)
-    }
-
-    #[inline]
-    pub fn end(&self) -> Option<Point> {
-        self.buffer.last().map(|rating_segment| rating_segment.end_point)
-    }
-
-    #[inline]
-    pub fn start(&self) -> Point {
-        self.start
-    }
-
-    #[inline]
-    pub fn end_offset(&self) -> Offset {
-        assert!(!self.buffer.is_empty());
-
-        let segment_start: Point = if self.buffer.len() == 1 {
-            self.start
-        } else {
-            self.buffer[self.buffer.len() - 2].end_point
-        };
-
-        let last_segment = *self.buffer.last().unwrap();
-        last_segment.data.end_offset(last_segment.end_point - segment_start)
     }
 
     #[inline]
@@ -1124,7 +980,7 @@ impl<I: FullRatings> RatingFullIterator<I> {
 }
 
 impl RatingFullSegment {
-    #[inline]
+    #[cfg(test)]
     pub fn start_rating(self) -> Rating {
         self.data.rating
     }

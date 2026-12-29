@@ -34,8 +34,9 @@
 //! subtitle to achive the best alignment.
 
 mod alass;
+#[cfg(test)]
+mod alignment_differential;
 mod rating_type;
-#[allow(dead_code)]
 mod segments;
 mod time_types;
 mod timespan_ops;

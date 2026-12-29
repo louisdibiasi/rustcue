@@ -192,7 +192,7 @@ impl Aligner {
         in_spans: &[TimeSpan],
         score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
     ) -> (TimeDelta, Rating) {
-        #[derive(PartialEq, Eq, Clone)]
+        #[derive(Clone, Copy)]
         struct DeltaCorrect {
             rating: RatingDeltaDelta,
             time: TimeDelta,
@@ -204,17 +204,17 @@ impl Aligner {
             }
         }
 
-        type OrderedDeltaCorrect = Vec<DeltaCorrect>;
+        let row_len = ref_spans.len().checked_mul(4).expect("too many offset events");
+        assert!(row_len != 0 && !in_spans.is_empty(), "delta corrects cannot be empty");
+        let len = row_len.checked_mul(in_spans.len()).expect("too many offset events");
+        let mut all_delta_corrects = vec![DeltaCorrect::new(0, TimeDelta::zero()); len];
 
-        let mut delta_corrects: Vec<OrderedDeltaCorrect> = Vec::new();
-
-        for incorrect_ts in in_spans {
-            let mut rise_ordered_delta_corrects: OrderedDeltaCorrect = OrderedDeltaCorrect::new();
-            let mut up_ordered_delta_corrects: OrderedDeltaCorrect = OrderedDeltaCorrect::new();
-            let mut fall_ordered_delta_corrects: OrderedDeltaCorrect = OrderedDeltaCorrect::new();
-            let mut down_ordered_delta_corrects: OrderedDeltaCorrect = OrderedDeltaCorrect::new();
-
-            for reference_ts in ref_spans {
+        for (incorrect_ts, row) in in_spans.iter().zip(all_delta_corrects.chunks_exact_mut(row_len)) {
+            // Keep the original event order before sorting, including coincident endpoints.
+            let (rise, rest) = row.split_at_mut(ref_spans.len());
+            let (up, rest) = rest.split_at_mut(ref_spans.len());
+            let (fall, down) = rest.split_at_mut(ref_spans.len());
+            for (i, reference_ts) in ref_spans.iter().enumerate() {
                 let (rise_time, up_time, fall_time, down_time) = if incorrect_ts.len() < reference_ts.len() {
                     (
                         reference_ts.start() - incorrect_ts.len(),
@@ -234,22 +234,13 @@ impl Aligner {
                 let rating_delta_delta: RatingDeltaDelta =
                     RatingDelta::compute_rating_delta(incorrect_ts.len(), reference_ts.len(), score_fn);
 
-                rise_ordered_delta_corrects
-                    .push(DeltaCorrect::new(rating_delta_delta, rise_time - incorrect_ts.start()));
-                up_ordered_delta_corrects.push(DeltaCorrect::new(-rating_delta_delta, up_time - incorrect_ts.start()));
-                fall_ordered_delta_corrects
-                    .push(DeltaCorrect::new(-rating_delta_delta, fall_time - incorrect_ts.start()));
-                down_ordered_delta_corrects
-                    .push(DeltaCorrect::new(rating_delta_delta, down_time - incorrect_ts.start()));
+                rise[i] = DeltaCorrect::new(rating_delta_delta, rise_time - incorrect_ts.start());
+                up[i] = DeltaCorrect::new(-rating_delta_delta, up_time - incorrect_ts.start());
+                fall[i] = DeltaCorrect::new(-rating_delta_delta, fall_time - incorrect_ts.start());
+                down[i] = DeltaCorrect::new(rating_delta_delta, down_time - incorrect_ts.start());
             }
-
-            delta_corrects.push(rise_ordered_delta_corrects);
-            delta_corrects.push(up_ordered_delta_corrects);
-            delta_corrects.push(fall_ordered_delta_corrects);
-            delta_corrects.push(down_ordered_delta_corrects);
         }
 
-        let mut all_delta_corrects: Vec<_> = delta_corrects.into_iter().flatten().collect();
         all_delta_corrects.sort_unstable_by_key(|dc| dc.time);
         let first_delta_correct = all_delta_corrects.first().expect("delta corrects cannot be empty");
         let sorted_delta_corrects_iter = all_delta_corrects.iter();
@@ -315,11 +306,12 @@ impl Aligner {
             &mut rdd_scratch,
             &mut single_span_buf,
         );
-        let mut culmulative_rating_buffer = RatingBuffer {
+        let mut cumulative_rating_buffer = RatingBuffer {
             start: min_offset,
             buffer: std::mem::take(&mut single_span_buf),
         };
         single_span_buf.reserve(ref_spans.len() * 4 + 1);
+        let mut next_rating_buffer = Vec::new();
 
         progress_handler.inc();
 
@@ -332,9 +324,9 @@ impl Aligner {
             let span_distance = incorrect_span.start - last_incorrect_span.end;
 
             assert!(span_distance >= TimeDelta::zero()); // otherwise shift_simple/extend_to creates a zero-length segment
-            assert!(culmulative_rating_buffer.first_end_point().unwrap() - min_offset > span_distance);
+            assert!(cumulative_rating_buffer.first_end_point().unwrap() - min_offset > span_distance);
 
-            let best_split_offsets = culmulative_rating_buffer
+            let best_split_offsets = cumulative_rating_buffer
                 .iter()
                 .add_rating(-split_penalty)
                 .shift_simple(-span_distance)
@@ -346,7 +338,7 @@ impl Aligner {
                 .simplify()
                 .discard_start_times();
 
-            let nosplit_offsets = culmulative_rating_buffer
+            let nosplit_offsets = cumulative_rating_buffer
                 .iter()
                 .annotate_with_segment_start_points()
                 .annotate_with_offset_info(|offset| offset)
@@ -374,9 +366,10 @@ impl Aligner {
                     .discard_start_times()
                     .add_ratings_from(single_span_ratings)
                     .discard_start_times()
-                    .save_separate(epsilon);
+                    .save_separate(epsilon, next_rating_buffer);
 
-            culmulative_rating_buffer = combined_maximum_buffer.rating_buffer;
+            next_rating_buffer =
+                std::mem::replace(&mut cumulative_rating_buffer, combined_maximum_buffer.rating_buffer).buffer;
 
             offset_buffers.push(combined_maximum_buffer.offset_buffer);
 
@@ -388,9 +381,9 @@ impl Aligner {
 
         assert!(offset_buffers.len() == in_spans.len() - 1);
 
-        let (total_rating, mut span_offset) = culmulative_rating_buffer.maximum();
+        let (total_rating, mut span_offset) = cumulative_rating_buffer.maximum();
 
-        let mut result_deltas = Vec::new();
+        let mut result_deltas = Vec::with_capacity(in_spans.len());
         result_deltas.push(span_offset);
 
         for offset_buffer in offset_buffers.into_iter().rev() {
