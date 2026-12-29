@@ -10,14 +10,13 @@ import re
 import statistics
 import struct
 import subprocess
-import sys
 import tempfile
 from time import perf_counter
 import wave
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "bench"))
 from bulk_benchmark import generated_cases, read_srt, write_srt
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def run(executable, root, args, env=None):
