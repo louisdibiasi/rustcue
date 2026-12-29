@@ -1,21 +1,19 @@
 use encoding_rs::Encoding;
-use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use rustcue_core::{TimeDelta as AlgTimeDelta, TimePoint as AlgTimePoint, TimeSpan as AlgTimeSpan};
-use std::borrow::Cow;
 use std::cmp::{max, min};
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::{Read, Write};
 use std::path::Path;
 use std::result::Result;
-use std::sync::OnceLock;
 
 use errors::*;
 
 pub mod errors;
+mod file_output;
 pub mod folder;
+mod framerate;
 pub mod line_filter;
 mod ordered;
+mod progress;
 mod speech_detection;
 mod srt_repair;
 mod subtitle;
@@ -27,252 +25,22 @@ mod windows_replace;
 use subparse::timetypes::*;
 use subparse::{SubtitleFormat, get_subtitle_format_err, parse_bytes};
 
-pub use ordered::log_stderr;
 #[doc(hidden)]
-pub use ordered::{OrderedLog, buffer_diagnostics, run_ordered};
+pub use file_output::{file_identity, write_new_data_to_file};
+pub use file_output::{read_file_to_bytes, write_data_to_file};
+#[doc(hidden)]
+pub use framerate::FpsReference;
+pub use framerate::guess_fps_ratio;
+#[doc(hidden)]
+pub use ordered::{OrderedLog, run_ordered};
+#[doc(hidden)]
+pub use progress::buffer_diagnostics;
+pub use progress::{NoProgressInfo, ProgressInfo, log_stderr, print_error_chain};
 pub use subtitle::{MAX_FPS, MIN_FPS, SubtitleDiagnostic};
 
 pub const PKG_VERSION: Option<&'static str> = option_env!("CARGO_PKG_VERSION");
 pub const PKG_NAME: Option<&'static str> = option_env!("CARGO_PKG_NAME");
 pub const PKG_DESCRIPTION: Option<&'static str> = option_env!("CARGO_PKG_DESCRIPTION");
-
-pub struct NoProgressInfo {}
-
-impl rustcue_core::ProgressHandler for NoProgressInfo {
-    fn init(&mut self, _steps: i64) {}
-    fn inc(&mut self) {}
-    fn finish(&mut self) {}
-}
-
-impl video_decoder::ProgressHandler for NoProgressInfo {
-    fn init(&mut self, _steps: i64) {}
-    fn inc(&mut self) {}
-    fn finish(&mut self) {}
-}
-
-pub struct ProgressInfo {
-    init_msg: Option<String>,
-    prescaler: i64,
-    counter: i64,
-    progress_bar: Option<ProgressBar>,
-}
-
-impl ProgressInfo {
-    pub fn new(prescaler: i64, init_msg: Option<String>) -> ProgressInfo {
-        ProgressInfo {
-            init_msg,
-            prescaler,
-            counter: 0,
-            progress_bar: None,
-        }
-    }
-}
-
-impl ProgressInfo {
-    fn init(&mut self, steps: i64) {
-        if let Some(init_msg) = &self.init_msg {
-            log_stderr(format_args!("{init_msg}"));
-        }
-        let target = ProgressDrawTarget::stderr();
-        // A buffered job runs next to others, so it must not draw on the shared terminal.
-        if target.is_hidden() || ordered::is_buffering_diagnostics() {
-            return;
-        }
-        let style = ProgressStyle::with_template("{pos} / {len} [{wide_bar}] {percent}% {per_sec} {eta}")
-            .expect("valid progress template");
-        self.progress_bar =
-            Some(ProgressBar::with_draw_target(Some((steps / self.prescaler) as u64), target).with_style(style));
-    }
-
-    fn inc(&mut self) {
-        if let Some(bar) = &self.progress_bar {
-            self.counter += 1;
-            if self.counter == self.prescaler {
-                bar.inc(1);
-                self.counter = 0;
-            }
-        }
-    }
-
-    fn finish(&mut self) {
-        if let Some(bar) = &self.progress_bar {
-            bar.finish();
-        }
-    }
-}
-
-impl rustcue_core::ProgressHandler for ProgressInfo {
-    fn init(&mut self, steps: i64) {
-        self.init(steps)
-    }
-    fn inc(&mut self) {
-        self.inc()
-    }
-    fn finish(&mut self) {
-        self.finish()
-    }
-}
-
-impl video_decoder::ProgressHandler for ProgressInfo {
-    fn init(&mut self, steps: i64) {
-        self.init(steps)
-    }
-    fn inc(&mut self) {
-        self.inc()
-    }
-    fn finish(&mut self) {
-        self.finish()
-    }
-}
-
-pub fn read_file_to_bytes(path: &Path) -> std::result::Result<Vec<u8>, FileOperationError> {
-    const MAX_SUBTITLE_BYTES: u64 = 64 * 1024 * 1024;
-    let file = File::open(path).map_err(|source| {
-        FileOperationErrorKind::FileOpen {
-            path: path.to_path_buf(),
-        }
-        .with_source(source)
-    })?;
-    let read_error = |source| {
-        FileOperationErrorKind::FileRead {
-            path: path.to_path_buf(),
-        }
-        .with_source(source)
-    };
-    let meta = file.metadata().map_err(read_error)?;
-    let size_error = || std::io::Error::other("subtitle exceeds the 64 MiB size limit");
-    if !meta.is_file() {
-        return Err(read_error(std::io::Error::other("expected a regular subtitle file")));
-    }
-    if meta.len() > MAX_SUBTITLE_BYTES {
-        return Err(read_error(size_error()));
-    }
-    let mut data = Vec::with_capacity(meta.len() as usize);
-    file.take(MAX_SUBTITLE_BYTES + 1)
-        .read_to_end(&mut data)
-        .map_err(read_error)?;
-    if data.len() as u64 > MAX_SUBTITLE_BYTES {
-        return Err(read_error(size_error()));
-    }
-    Ok(data)
-}
-
-pub fn write_data_to_file(path: &Path, d: Vec<u8>) -> std::result::Result<(), FileOperationError> {
-    stage_output(path, d, true)
-}
-
-/// Publishes a new subtitle without replacing any existing directory entry.
-#[doc(hidden)]
-pub fn write_new_data_to_file(path: &Path, data: Vec<u8>) -> std::result::Result<(), FileOperationError> {
-    stage_output(path, data, false)
-}
-
-fn stage_output(path: &Path, d: Vec<u8>, replace: bool) -> std::result::Result<(), FileOperationError> {
-    let write_error = |source| {
-        FileOperationErrorKind::FileWrite {
-            path: path.to_path_buf(),
-        }
-        .with_source(source)
-    };
-    let parent = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let parent = parent.canonicalize().map_err(write_error)?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| write_error(std::io::Error::other("expected an output filename")))?;
-    let output = parent.join(name);
-    let existing = match std::fs::symlink_metadata(&output) {
-        Ok(_) if !replace => return Err(write_error(std::io::ErrorKind::AlreadyExists.into())),
-        Ok(meta) if meta.is_file() && !meta.permissions().readonly() => Some(meta.permissions()),
-        Ok(_) => {
-            return Err(write_error(std::io::Error::other(
-                "output must be a writable, regular file",
-            )));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(write_error(error)),
-    };
-    #[cfg(windows)]
-    if existing.is_some() {
-        return windows_replace::Replacement::prepare(&output, &d, false)
-            .and_then(|staged| staged.install(&output, true))
-            .map_err(write_error);
-    }
-    #[cfg_attr(not(unix), expect(unused_mut))]
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    if existing.is_none() {
-        use std::os::unix::fs::PermissionsExt;
-        // The umask reduces this, as for any new file. A replacement stays private until it
-        // has the permissions of the file it replaces.
-        builder.permissions(std::fs::Permissions::from_mode(0o666));
-    }
-    let mut file = builder.tempfile_in(parent).map_err(write_error)?;
-    file.write_all(&d).map_err(write_error)?;
-    if let Some(permissions) = existing {
-        file.as_file().set_permissions(permissions).map_err(write_error)?;
-    }
-    file.as_file().sync_all().map_err(write_error)?;
-    publish_output(file, &output, replace).map_err(write_error)
-}
-
-fn publish_output(file: tempfile::NamedTempFile, output: &Path, replace: bool) -> std::io::Result<()> {
-    // An existing Windows destination must go through metadata-preserving replacement.
-    let result = if replace && cfg!(not(windows)) {
-        file.persist(output)
-    } else {
-        file.persist_noclobber(output)
-    };
-    result.map(drop).map_err(|error| error.error)
-}
-
-#[doc(hidden)]
-pub fn file_identity(path: &Path) -> std::io::Result<impl Eq + std::hash::Hash + use<>> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        let file = File::options().access_mode(0).open(path)?;
-        windows_replace::identity(&file)
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = path.metadata()?;
-        Ok((metadata.dev(), metadata.ino()))
-    }
-    #[cfg(not(any(unix, windows)))]
-    path.canonicalize()
-}
-
-#[test]
-fn batch_publication_does_not_replace_a_file_created_while_staging() {
-    let scratch = tempfile::tempdir().unwrap();
-    let mut stage = tempfile::NamedTempFile::new_in(scratch.path()).unwrap();
-    stage.write_all(b"corrected").unwrap();
-    let output = scratch.path().join("movie.srt");
-    std::fs::write(&output, b"concurrent save").unwrap();
-    assert_eq!(
-        publish_output(stage, &output, false).unwrap_err().kind(),
-        std::io::ErrorKind::AlreadyExists
-    );
-    assert_eq!(std::fs::read(&output).unwrap(), b"concurrent save");
-}
-
-#[cfg(all(windows, test))]
-#[test]
-fn new_output_does_not_overwrite_a_file_created_while_staging() {
-    let scratch = tempfile::tempdir().unwrap();
-    let mut stage = tempfile::NamedTempFile::new_in(scratch.path()).unwrap();
-    stage.write_all(b"corrected").unwrap();
-    let output = scratch.path().join("movie.srt");
-    std::fs::write(&output, b"concurrent save").unwrap();
-    let error = publish_output(stage, &output, true).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
-    assert_eq!(std::fs::read(&output).unwrap(), b"concurrent save");
-    assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 1);
-}
 
 /// The extension of `path` in lower case, so that `movie.SRT` is treated like `movie.srt`.
 pub fn lowercase_extension(path: &Path) -> Option<OsString> {
@@ -694,170 +462,6 @@ impl InputFileHandler {
         if let InputFileHandler::Video(video_handler) = self {
             video_handler.filter_with_min_span_length_ms(min_vad_span_length_ms);
         }
-    }
-}
-
-pub fn guess_fps_ratio(
-    ref_spans: &[AlgTimeSpan],
-    in_spans: &[AlgTimeSpan],
-    ratios: &[f64],
-    interval: i64,
-    progress_handler: impl rustcue_core::ProgressHandler,
-) -> (Option<usize>, AlgTimeDelta) {
-    FpsReference::new(Cow::Borrowed(ref_spans), interval).guess(in_spans, ratios, progress_handler)
-}
-
-/// Reference geometry reused across FPS guesses with the same interval.
-#[doc(hidden)]
-pub struct FpsReference<'a> {
-    spans: Cow<'a, [AlgTimeSpan]>,
-    interval: i64,
-    prepared: OnceLock<Vec<AlgTimeSpan>>,
-    starts: OnceLock<Vec<AlgTimeSpan>>,
-}
-
-impl<'a> FpsReference<'a> {
-    pub fn new(spans: Cow<'a, [AlgTimeSpan]>, interval: i64) -> Self {
-        Self {
-            spans,
-            interval,
-            prepared: OnceLock::new(),
-            starts: OnceLock::new(),
-        }
-    }
-
-    pub fn spans(&self) -> &[AlgTimeSpan] {
-        &self.spans
-    }
-
-    pub fn guess(
-        &self,
-        in_spans: &[AlgTimeSpan],
-        ratios: &[f64],
-        mut progress_handler: impl rustcue_core::ProgressHandler,
-    ) -> (Option<usize>, AlgTimeDelta) {
-        let ref_spans = self.spans();
-        let interval = self.interval;
-        let ref_prepared = self
-            .prepared
-            .get_or_init(|| rustcue_core::prepare_spans(ref_spans))
-            .as_slice();
-        let overlap_prepared = |reference: &[AlgTimeSpan], input: &[AlgTimeSpan]| {
-            rustcue_core::align_nosplit_prepared(reference, input, rustcue_core::overlap_scoring)
-        };
-        let count = ref_spans.len().min(in_spans.len());
-        let score_for = |ticks| {
-            let duration = AlgTimeDelta::from_i64(ticks);
-            rustcue_core::overlap_scoring(duration, duration) * count as f64
-        };
-
-        progress_handler.init(ratios.len() as i64 + 1);
-        let ((delta, score), scores) = std::thread::scope(|scope| {
-            let base_handle = scope.spawn(move || overlap_prepared(ref_prepared, in_spans));
-            let ratio_handles: Vec<_> = ratios
-                .iter()
-                .map(|&ratio| {
-                    scope.spawn(move || {
-                        let stretched: Vec<_> = in_spans.iter().map(|ts| ts.scaled(ratio)).collect();
-                        overlap_prepared(ref_prepared, &stretched)
-                    })
-                })
-                .collect();
-            let base = base_handle.join().expect("fps baseline worker panicked");
-            let scores: Vec<_> = ratio_handles
-                .into_iter()
-                .map(|h| h.join().expect("fps ratio worker panicked"))
-                .collect();
-            (base, scores)
-        });
-        for _ in 0..=ratios.len() {
-            progress_handler.inc();
-        }
-        progress_handler.finish();
-
-        let (mut best_ratio, mut best_delta, mut best_score) = (None, delta, score);
-        for (i, &(shift, candidate)) in scores.iter().enumerate() {
-            if candidate > best_score {
-                (best_ratio, best_delta, best_score) = (Some(i), shift, candidate);
-            }
-        }
-
-        // A stretch can add overlap just by lengthening cues. Allow for that and for rounding.
-        let margin = (best_score * 0.005).max(score_for(1));
-        let full_cue_win = best_score - score > margin;
-        let mut selected = if full_cue_win {
-            (best_ratio, best_delta)
-        } else {
-            (None, delta)
-        };
-
-        // Full cues can fit within longer speech spans at several different rates. Compare their
-        // starts in fixed-length windows so scaling alone cannot increase the overlap.
-        if count < 3 || interval > 10 {
-            return selected;
-        }
-        let width = 80 / interval;
-        let min_win = score_for((10 + interval - 1) / interval);
-        let min_overlap = best_score - margin.max(min_win);
-        let candidates: Vec<_> = scores
-            .iter()
-            .enumerate()
-            .filter(|&(_, &(_, candidate))| candidate >= min_overlap)
-            .collect();
-        if candidates.len() <= usize::from(full_cue_win) {
-            return selected;
-        }
-
-        let ceiling = score_for(width);
-        let starts = |spans: &[AlgTimeSpan], ratio: f64| -> Vec<_> {
-            spans
-                .iter()
-                .map(|span| {
-                    let start = span.scaled(ratio).start;
-                    AlgTimeSpan::new(start, start + AlgTimeDelta::from_i64(width))
-                })
-                .collect()
-        };
-        let ref_starts = self
-            .starts
-            .get_or_init(|| rustcue_core::prepare_spans(&starts(ref_spans, 1.)))
-            .as_slice();
-        let start_score = |ratio| overlap_prepared(ref_starts, &starts(in_spans, ratio)).1;
-        let baseline_ratio = selected.0.map_or(1., |i| ratios[i]);
-        let (baseline_start_score, candidate_scores) = std::thread::scope(|scope| {
-            let base_handle = scope.spawn(move || start_score(baseline_ratio));
-            let handles: Vec<_> = candidates
-                .iter()
-                .map(|&(i, _)| scope.spawn(move || start_score(ratios[i])))
-                .collect();
-            let base = base_handle.join().expect("fps start baseline worker panicked");
-            let list: Vec<_> = handles
-                .into_iter()
-                .map(|h| h.join().expect("fps start ratio worker panicked"))
-                .collect();
-            (base, list)
-        });
-        let mut best = baseline_start_score + min_win;
-        for (&(i, &(shift, _)), candidate) in candidates.iter().zip(candidate_scores) {
-            if best >= ceiling {
-                break;
-            }
-            if candidate > best && candidate >= ceiling - min_win {
-                best = candidate;
-                selected = (Some(i), shift);
-            }
-        }
-        selected
-    }
-}
-
-pub fn print_error_chain(error: anyhow::Error) {
-    log_stderr(format_args!("error: {error}"));
-    for cause in error.chain().skip(1) {
-        log_stderr(format_args!("caused by: {cause}"));
-    }
-    if error.backtrace().status() == std::backtrace::BacktraceStatus::Captured {
-        log_stderr(format_args!("stack trace: {}", error.backtrace()));
     }
 }
 

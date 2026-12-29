@@ -14,7 +14,8 @@ use subparse::timetypes::{TimePoint, TimeSpan};
 #[cfg(not(windows))]
 use tempfile::NamedTempFile;
 
-use crate::ordered::{OrderedLog, buffer_diagnostics, run_ordered};
+use crate::ordered::{OrderedLog, run_ordered};
+use crate::progress::buffer_diagnostics;
 use crate::{is_subtitle_path, lowercase_extension, read_file_to_bytes};
 
 const VIDEO_EXTENSIONS: [&str; 18] = [

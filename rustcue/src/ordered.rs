@@ -1,11 +1,12 @@
 //! One work queue for batch and folder jobs. Items finish in any order and are reported in plan
 //! order, each as soon as everything before it is done.
 
-use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
+
+use crate::progress::write_diagnostics;
 
 /// Calls `work` for every index below `count` on up to `workers` threads, and `ready` with each
 /// result in index order. `ready` runs on the calling thread, between items when there is only
@@ -91,47 +92,6 @@ impl Drop for OrderedLog {
     }
 }
 
-thread_local! {
-    static DIAGNOSTICS: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Collect the log messages of `work` so the caller can write them in plan order. Calls can be
-/// nested: the inner messages go to the inner caller only.
-#[doc(hidden)]
-pub fn buffer_diagnostics<T>(work: impl FnOnce() -> T) -> (T, Vec<u8>) {
-    let outer = DIAGNOSTICS.replace(Some(Vec::new()));
-    let result = work();
-    let messages = DIAGNOSTICS.replace(outer).unwrap_or_default();
-    (result, messages)
-}
-
-pub(crate) fn is_buffering_diagnostics() -> bool {
-    DIAGNOSTICS.with_borrow(Option::is_some)
-}
-
-/// Write diagnostics without changing the operation's outcome if stderr is closed.
-pub fn log_stderr(message: std::fmt::Arguments<'_>) {
-    let captured = DIAGNOSTICS.with_borrow_mut(|buffer| {
-        let Some(bytes) = buffer else { return false };
-        let _ = writeln!(bytes, "{message}");
-        true
-    });
-    if !captured {
-        let _ = writeln!(std::io::stderr().lock(), "{message}");
-    }
-}
-
-fn write_diagnostics(messages: &[u8]) {
-    let captured = DIAGNOSTICS.with_borrow_mut(|buffer| {
-        let Some(bytes) = buffer else { return false };
-        bytes.extend_from_slice(messages);
-        true
-    });
-    if !captured {
-        let _ = std::io::stderr().lock().write_all(messages);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,18 +135,5 @@ mod tests {
     fn a_panicking_item_does_not_hang_the_queue() {
         let run = || run_ordered(9, 3, |index| assert_ne!(index, 4), |_, ()| {});
         assert!(std::panic::catch_unwind(run).is_err());
-    }
-
-    #[test]
-    fn nested_buffers_keep_their_messages_apart() {
-        let ((inner, outer_rest), outer) = buffer_diagnostics(|| {
-            log_stderr(format_args!("a"));
-            let ((), inner) = buffer_diagnostics(|| log_stderr(format_args!("b")));
-            log_stderr(format_args!("c"));
-            (inner, ())
-        });
-        let () = outer_rest;
-        assert_eq!((inner.as_slice(), outer.as_slice()), (&b"b\n"[..], &b"a\nc\n"[..]));
-        assert!(!is_buffering_diagnostics());
     }
 }
