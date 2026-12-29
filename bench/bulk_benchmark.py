@@ -15,7 +15,7 @@ from time import perf_counter
 
 
 ROOT = Path(__file__).resolve().parent
-ENGINES = ("rustcue", "alass", "ffsubsync")
+ENGINES = ("rustcue", "alass", "ffsubsync", "lapse", "suba")
 TOLERANCE_MS = 500
 STAMP = r"(\d+:[0-5]\d:[0-5]\d[,.]\d{3})"
 TIMING = re.compile(rf"{STAMP}[ \t]+-->[ \t]+{STAMP}(?:[ \t]+.*)?")
@@ -120,7 +120,8 @@ def manifest_cases(manifest, count):
 
 def find_tool(name, args, env):
     requested = getattr(args, name)
-    aliases = {"rustcue": ("rustcue",), "alass": ("alass-cli", "alass"), "ffsubsync": ("ffsubsync", "ffs")}
+    aliases = {"rustcue": ("rustcue",), "alass": ("alass-cli", "alass"), "ffsubsync": ("ffsubsync", "ffs"),
+               "lapse": ("lapse",), "suba": ("suba",)}
     candidates = (requested,) if requested else aliases[name]
     for candidate in candidates:
         executable = shutil.which(candidate)
@@ -134,13 +135,15 @@ def find_tool(name, args, env):
         command = [str(Path(executable).resolve())]
         try:
             version = subprocess.run(
-                command + ["--version"], capture_output=True, timeout=15, env=env,
+                command + ["--help" if name == "suba" else "--version"], capture_output=True, timeout=15, env=env,
                 text=True, encoding="utf-8", errors="replace",
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             return {"status": "skipped", "reason": str(error)}
         if version.returncode == 0:
             label = (version.stdout.strip() or version.stderr.strip() or "version unavailable").splitlines()[0]
+            if name == "suba":
+                label = "suba (no --version flag)"
             return {"status": "available", "command": command, "version": label}
         return {"status": "skipped", "reason": f"{command[0]} --version exited {version.returncode}: {version.stderr.strip()}"}
     return {"status": "skipped", "reason": f"executable unavailable ({', '.join(candidates)})"}
@@ -151,6 +154,10 @@ def measure(case, name, tool, folder, timeout, env):
     paths = [str(case.reference), str(case.incoming), str(output)]
     if name == "ffsubsync":
         paths = [paths[0], "-i", paths[1], "-o", paths[2]]
+    elif name == "lapse":
+        paths = [paths[0], paths[1], "--output", paths[2], "--no-backup", "--no-cache"]
+    elif name == "suba":
+        paths = [paths[1], paths[0], "-o", paths[2], "--no-cache"]
     command = tool["command"] + paths
     row = {"case": case.name, "command": command, "correct": False, "exit_code": None}
     log = b""
@@ -200,7 +207,7 @@ def main():
     if not 1 <= args.count <= 100 or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--count must be 1–100 and --timeout must be positive and finite")
 
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
     tools = {name: find_tool(name, args, env) for name in ENGINES}
     folder = ROOT / args.run
     try:

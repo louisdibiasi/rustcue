@@ -68,11 +68,11 @@ Folder mode keeps backups and skips uncertain matches. It scans only the named f
 
 Measured on one Windows 11 PC with generated subtitles and tones, not real films. On 2-minute inputs rustcue and alass took about the same time, and alass was slightly faster with an audio reference. See the [speed details](docs/speed.md).
 
-![100 generated subtitle files: rustcue 3.6 s, alass 3.6 s, ffsubsync 44.5 s.](docs/bulk-time.svg)
+![100 generated subtitle files: rustcue 3.4 s, alass 3.4 s, suba 31 s, ffsubsync 44 s, lapse 70 s.](docs/bulk-time.svg)
 
-![Files correct within 0.5 s out of 100: rustcue 100, alass 100, ffsubsync 75.](docs/bulk-accuracy.svg)
+![Files correct within 0.5 s out of 100: rustcue 100, alass 100, lapse 100, ffsubsync 75, suba 75.](docs/bulk-accuracy.svg)
 
-In this bulk test rustcue and alass tie. All 25 files ffsubsync missed have a jump partway through, which a single offset cannot fix. These are generated subtitle references, not real films. See the [bulk test](docs/bulk.md).
+rustcue ties alass for speed, and ties alass and lapse for correct files. These are generated subtitle references, not real films, and most tools are built mainly for audio. See the [bulk test](docs/bulk.md).
 
 ## Limits
 

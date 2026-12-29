@@ -4,11 +4,15 @@
 
 | Tool | Total time | Correct |
 | --- | --- | --- |
-| rustcue 0.5.2 | 3.6 s | 100 / 100 |
-| alass 2.0.0 | 3.6 s | 100 / 100 |
-| ffsubsync 0.5.1 | 44.5 s | 75 / 100 |
+| rustcue 0.5.2 | 3.4 s | 100 / 100 |
+| alass 2.0.0 | 3.4 s | 100 / 100 |
+| suba 0.8.4 | 31.2 s | 75 / 100 |
+| ffsubsync 0.5.1 | 44.0 s | 75 / 100 |
+| lapse 2.6.1 | 69.7 s | 100 / 100 |
 
-All 25 ffsubsync misses are the jump files. Times include process startup, so ffsubsync's Python startup is part of its total.
+All the misses are jump files. ffsubsync applies one offset to the whole file. suba refused 21 jump files rather than write them, and on 3 it left out lines, which this test counts as wrong; on one more its output was outside the limit. Times include process startup and failed attempts.
+
+autosubsync is not included because it only takes a video as the reference.
 
 This uses a subtitle file as the reference. It says nothing about audio references or real films.
 
@@ -19,4 +23,4 @@ python bench/bulk_benchmark.py --run bulk-srt
 python bench/plot_bulk.py bulk-srt
 ```
 
-`--rustcue`, `--alass` and `--ffsubsync` set tool paths when they are not on `PATH`.
+`--rustcue`, `--alass`, `--ffsubsync`, `--lapse` and `--suba` set tool paths when they are not on `PATH`.
