@@ -3,9 +3,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io;
-#[cfg(any(not(windows), test))]
-use std::io::Write;
+use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
@@ -308,6 +306,7 @@ pub fn sync_all_parallel<Reference>(
 ) -> Vec<(PathBuf, Outcome)> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let next = AtomicUsize::new(0);
+    let buffer_logs = jobs > 1 && plan.pairs.len() > 1 && indicatif::ProgressDrawTarget::stderr().is_hidden();
     let mut groups = std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for _ in 0..jobs.max(1).min(plan.pairs.len()) {
@@ -319,7 +318,13 @@ pub fn sync_all_parallel<Reference>(
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(pair) = plan.pairs.get(index) else { break };
-                    groups.push((index, sync_pair(pair, dry_run, open_reference, synchronize)));
+                    let work = || sync_pair(pair, dry_run, open_reference, synchronize);
+                    let (outcomes, messages) = if buffer_logs {
+                        crate::buffer_diagnostics(work)
+                    } else {
+                        (work(), Vec::new())
+                    };
+                    groups.push((index, outcomes, messages));
                 }
                 groups
             }));
@@ -329,8 +334,16 @@ pub fn sync_all_parallel<Reference>(
             .flat_map(|handle| handle.join().unwrap())
             .collect::<Vec<_>>()
     });
-    groups.sort_by_key(|(index, _)| *index);
-    groups.into_iter().flat_map(|(_, outcomes)| outcomes).collect()
+    groups.sort_by_key(|(index, _, _)| *index);
+    groups
+        .into_iter()
+        .flat_map(|(_, outcomes, messages)| {
+            if !messages.is_empty() {
+                let _ = io::stderr().lock().write_all(&messages);
+            }
+            outcomes
+        })
+        .collect()
 }
 
 /// Whether moving the cues from `before` to `after` would change no start or end time by more than

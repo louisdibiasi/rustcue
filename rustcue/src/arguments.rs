@@ -3,7 +3,7 @@
 
 use clap::{Arg, ArgAction, Command, value_parser};
 use encoding_rs::Encoding;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::result::Result;
 use std::str::FromStr;
@@ -12,6 +12,8 @@ use rustcue::errors::{InputArgumentsError, InputArgumentsErrorKind};
 use rustcue::{MAX_FPS, MIN_FPS, PKG_DESCRIPTION, PKG_NAME, PKG_VERSION};
 
 pub const MAX_SPEED_OPTIMIZATION: f64 = 1000.0;
+const MEDIA_HELP: &str = "Media references use a suitable embedded text subtitle by default, falling back to audio. --index selects audio; --force-audio restores audio-only selection. Low-confidence results exit 3 without writing; use --allow-low-confidence to write anyway. Folder mode skips low-confidence results. On Windows, replacement requires preserving the destination metadata. Timing jumps are reported for inspection. The '_' debug input extracts the selected reference; use --force-audio to see detected speech. Formats: SRT, ASS/SSA, VobSub IDX and MicroDVD SUB. Video and audio references require FFmpeg and FFprobe.";
+const BATCH_HELP: &str = "Batch usage:\n  rustcue REF --out-dir DIR INPUT [INPUT...]\n  rustcue REF --batch --out-dir DIR INPUT [INPUT...]\n  rustcue REF --single INPUT OUTPUT\n  rustcue REF --single --out-dir DIR INPUT\n  rustcue --batch --manifest JOBS.json\n\nWith --out-dir, two or more inputs select batch mode. --batch forces batch mode and --single requires exactly one input. Outputs must be new when using --out-dir or --manifest. Batch supports --dry-run and ordered --json results.";
 
 /// Does reading, parsing and nice error handling for a f64 clap parameter.
 fn unpack_clap_number_f64(
@@ -223,7 +225,10 @@ fn command(out_dir: bool, new_mode: bool) -> Command {
                     .conflicts_with_all(["folder", "list-tracks"])
                     .conflicts_with_all(positional.clone())
                     .help("Read ordered reference, input and output triples from a JSON file"),
-            );
+            )
+            .after_help(format!("{BATCH_HELP}\n\n{MEDIA_HELP}"));
+    } else {
+        cmd = cmd.after_help(MEDIA_HELP);
     }
     cmd
         .arg(Arg::new("folder")
@@ -242,11 +247,19 @@ fn command(out_dir: bool, new_mode: bool) -> Command {
         .arg(Arg::new("force-audio").long("force-audio").action(ArgAction::SetTrue).conflicts_with("subtitle-track")
             .help("Use audio instead of embedded subtitles. Requires an audio or video reference."))
         .arg(Arg::new("allow-low-confidence").long("allow-low-confidence").action(ArgAction::SetTrue).conflicts_with("folder")
-            .help("Write a low-confidence result anyway, including when --max-offset is exceeded"))
+            .help(if new_mode {
+                "Write a low-confidence result anyway, including when --max-offset is exceeded"
+            } else {
+                "Write a low-confidence single-file result anyway, including when --max-offset is exceeded; existing output is replaced without a backup"
+            }))
         .arg(Arg::new("subtitle-track").long("subtitle-track").value_name("STREAM").conflicts_with_all(["force-audio", "index"])
             .help("Use a specific embedded text subtitle by absolute FFprobe stream index"))
         .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).conflicts_with("folder")
-            .help("Emit a versioned JSON result for one file, a batch, or a track list. Exit 1 if stdout delivery fails."))
+            .help(if new_mode {
+                "Emit a versioned JSON result for one file, a batch, or a track list. Exit 1 if stdout delivery fails."
+            } else {
+                "Emit a versioned JSON result for a single file or track list. Exit 1 if stdout delivery fails."
+            }))
         .arg(Arg::new("dry-run").long("dry-run").action(ArgAction::SetTrue)
             .help("Calculate corrections without writing files"))
         .arg(Arg::new("timings").long("timings").action(ArgAction::SetTrue)
@@ -334,7 +347,6 @@ fn command(out_dir: bool, new_mode: bool) -> Command {
             .long("index")
             .value_name("STREAM")
         )
-        .after_help("Batch usage:\n  rustcue REF --out-dir DIR INPUT [INPUT...]\n  rustcue REF --batch --out-dir DIR INPUT [INPUT...]\n  rustcue REF --single INPUT OUTPUT\n  rustcue REF --single --out-dir DIR INPUT\n  rustcue --batch --manifest JOBS.json\n\nWith --out-dir, two or more inputs select batch mode. --batch forces batch mode and --single requires exactly one input. Outputs must be new when using --out-dir or --manifest. Batch supports --dry-run and ordered --json results.\n\nMedia references use a suitable embedded text subtitle by default, falling back to audio. --index selects audio; --force-audio restores audio-only selection. Low-confidence results exit 3 without writing; use --allow-low-confidence to write anyway. Folder mode skips low-confidence results. On Windows, replacement requires preserving the destination metadata. Timing jumps are reported for inspection. The '_' debug input extracts the selected reference; use --force-audio to see detected speech. Formats: SRT, ASS/SSA, VobSub IDX and MicroDVD SUB. Video and audio references require FFmpeg and FFprobe.")
 }
 
 /// Shown instead of an error about missing arguments.
@@ -359,8 +371,7 @@ Fix all subtitles in a folder, with backups:
     )
 }
 
-pub fn parse_args() -> anyhow::Result<(Job, Arguments)> {
-    let argv: Vec<_> = std::env::args_os().collect();
+pub fn parse_args(argv: Vec<OsString>) -> anyhow::Result<(Job, Arguments)> {
     // Select the positional grammar before parsing, while leaving legacy Clap diagnostics intact.
     let mut out_dir = false;
     let mut new_mode = false;

@@ -157,6 +157,10 @@ fn manifest_resolves_relative_paths_and_continues_after_failures() {
             .count(),
         2
     );
+    let logs = String::from_utf8_lossy(&run.stderr);
+    let first = logs.find("b with spaces.srt'").unwrap();
+    let second = logs.find("alt.srt)").unwrap();
+    assert!(first < second, "{logs}");
     assert_eq!(fs::read(root.join("out/existing.srt")).unwrap(), b"preserve");
     assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 4);
 }

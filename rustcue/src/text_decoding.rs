@@ -43,11 +43,17 @@ impl Decoded {
         Ok(())
     }
 
-    pub fn replace_times(&self, edits: &[(Range<usize>, String)]) -> Result<Vec<u8>> {
+    pub fn replace_times(self, edits: &[(Range<usize>, String)]) -> Result<Vec<u8>> {
         if let Some(raw) = &self.legacy {
             return self.replace_legacy_times(raw, edits);
         }
-        let mut output = String::with_capacity(self.text.len());
+        if self.encoding == UTF_8 && edits.is_empty() && self.bom.is_empty() {
+            return Ok(self.text.into_bytes());
+        }
+        let mut output = String::with_capacity(self.text.len() + self.bom.len());
+        if self.encoding == UTF_8 && !self.bom.is_empty() {
+            output.push('\u{feff}');
+        }
         let mut end = 0;
         for (range, replacement) in edits {
             output.push_str(&self.text[end..range.start]);
@@ -55,7 +61,11 @@ impl Decoded {
             end = range.end;
         }
         output.push_str(&self.text[end..]);
-        self.encode(&output)
+        if self.encoding == UTF_8 {
+            Ok(output.into_bytes())
+        } else {
+            self.encode(&output)
+        }
     }
 
     // Some encodings have several byte sequences for the same character, and ISO-2022-JP

@@ -32,6 +32,7 @@ mod embedded;
 mod output;
 mod single_file;
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::time::Instant;
 
@@ -44,8 +45,8 @@ use crate::single_file::{prepare_reference_file, synchronize, warn_about_guessed
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////
 
-fn run() -> anyhow::Result<(i32, Option<Payload>)> {
-    let (job, args) = parse_args()?;
+fn run(argv: Vec<OsString>) -> anyhow::Result<(i32, Option<Payload>)> {
+    let (job, args) = parse_args(argv)?;
     match job {
         Job::SingleFile {
             reference,
@@ -145,9 +146,9 @@ fn sync_folder(folder: &Path, args: &crate::arguments::Arguments) -> anyhow::Res
     Ok(())
 }
 
-fn exit_result() -> (i32, Option<Payload>) {
-    let json_mode = std::env::args_os().any(|arg| arg == "--json");
-    let error = match run() {
+fn exit_result(argv: Vec<OsString>) -> (i32, Option<Payload>) {
+    let json_mode = argv.iter().any(|arg| arg == "--json");
+    let error = match run(argv) {
         Ok(result) => return result,
         Err(error) => error,
     };
@@ -169,11 +170,12 @@ fn exit_result() -> (i32, Option<Payload>) {
 }
 
 fn main() -> std::process::ExitCode {
-    let no_args = std::env::args_os().len() <= 1;
+    let argv: Vec<_> = std::env::args_os().collect();
+    let no_args = argv.len() <= 1;
     let (code, payload) = if no_args {
         (2, Some(Payload::Text(usage())))
     } else {
-        exit_result()
+        exit_result(argv)
     };
     if let Some(payload) = payload
         && let Err(error) = payload.deliver(std::io::stdout().lock())

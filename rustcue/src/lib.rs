@@ -69,24 +69,30 @@ impl ProgressInfo {
         if let Some(init_msg) = &self.init_msg {
             log_stderr(format_args!("{init_msg}"));
         }
+        let target = ProgressDrawTarget::stderr();
+        if target.is_hidden() {
+            return;
+        }
         let style = ProgressStyle::with_template("{pos} / {len} [{wide_bar}] {percent}% {per_sec} {eta}")
             .expect("valid progress template");
-        self.progress_bar = Some(
-            ProgressBar::with_draw_target(Some((steps / self.prescaler) as u64), ProgressDrawTarget::stderr())
-                .with_style(style),
-        );
+        self.progress_bar =
+            Some(ProgressBar::with_draw_target(Some((steps / self.prescaler) as u64), target).with_style(style));
     }
 
     fn inc(&mut self) {
-        self.counter += 1;
-        if self.counter == self.prescaler {
-            self.progress_bar.as_ref().unwrap().inc(1);
-            self.counter = 0;
+        if let Some(bar) = &self.progress_bar {
+            self.counter += 1;
+            if self.counter == self.prescaler {
+                bar.inc(1);
+                self.counter = 0;
+            }
         }
     }
 
     fn finish(&mut self) {
-        self.progress_bar.as_ref().unwrap().finish();
+        if let Some(bar) = &self.progress_bar {
+            bar.finish();
+        }
     }
 }
 
@@ -824,9 +830,29 @@ impl<'a> FpsReference<'a> {
     }
 }
 
+thread_local! {
+    static DIAGNOSTICS: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Collect one worker's log messages so its caller can write them in plan order.
+#[doc(hidden)]
+pub fn buffer_diagnostics<T>(work: impl FnOnce() -> T) -> (T, Vec<u8>) {
+    DIAGNOSTICS.with_borrow_mut(|buffer| *buffer = Some(Vec::new()));
+    let result = work();
+    let messages = DIAGNOSTICS.with_borrow_mut(|buffer| buffer.take().unwrap());
+    (result, messages)
+}
+
 /// Write diagnostics without changing the operation's outcome if stderr is closed.
 pub fn log_stderr(message: std::fmt::Arguments<'_>) {
-    let _ = writeln!(std::io::stderr().lock(), "{message}");
+    let captured = DIAGNOSTICS.with_borrow_mut(|buffer| {
+        let Some(bytes) = buffer else { return false };
+        let _ = writeln!(bytes, "{message}");
+        true
+    });
+    if !captured {
+        let _ = writeln!(std::io::stderr().lock(), "{message}");
+    }
 }
 
 pub fn print_error_chain(error: anyhow::Error) {

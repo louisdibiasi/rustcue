@@ -117,6 +117,7 @@ pub(super) fn leaves_gap_over_reference_speech(
         .map(|(span, delta)| span + delta)
         .collect();
     let ordered = prepare_spans(&corrected);
+    let mut remaining = reference.as_slice();
     ordered.windows(2).any(|pair| {
         let gap_start = pair[0].end();
         let gap_end = pair[1].start();
@@ -124,8 +125,13 @@ pub(super) fn leaves_gap_over_reference_speech(
             return false;
         }
         let gap = AlgTimeSpan::new(gap_start, gap_end);
-        let covered_ms: i64 = reference
+        // Gaps are disjoint and chronological. Keep a span that can still reach a later gap.
+        while remaining.first().is_some_and(|span| span.end() <= gap_start) {
+            remaining = &remaining[1..];
+        }
+        let covered_ms: i64 = remaining
             .iter()
+            .take_while(|span| span.start() < gap_end)
             .map(|span| span.get_overlapping_length(gap).as_i64() * interval)
             .sum();
         covered_ms > GAP_FLOOR_MS
@@ -311,5 +317,49 @@ mod tests {
             &[delta(0); 2],
             1
         ));
+    }
+
+    #[test]
+    fn gap_review_matches_full_scan_with_shifted_and_overlapping_cues() {
+        let span = |a: i64, b: i64| AlgTimeSpan::new(a.into(), b.into());
+        let mut seed = 17u64;
+        let mut next = |max| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((seed >> 32) as i64) % max
+        };
+        for interval in [1, 2, 7, 60] {
+            for _ in 0..128 {
+                let reference: Vec<_> = (0..20)
+                    .map(|_| {
+                        let start = next(40_000) - 5000;
+                        span(start, start + next(2000))
+                    })
+                    .collect();
+                let input: Vec<_> = (0..12)
+                    .map(|_| {
+                        let start = next(40_000) - 5000;
+                        span(start, start + next(1000))
+                    })
+                    .collect();
+                let deltas: Vec<_> = (0..input.len())
+                    .map(|_| AlgTimeDelta::from_i64(next(2000) - 1000))
+                    .collect();
+                let shifted: Vec<_> = input.iter().zip(&deltas).map(|(&cue, &offset)| cue + offset).collect();
+                let prepared = prepare_spans(&reference);
+                let expected = prepare_spans(&shifted).windows(2).any(|pair| {
+                    let gap = AlgTimeSpan::new(pair[0].end(), pair[1].start());
+                    gap.len().as_i64() * interval >= 3000
+                        && prepared
+                            .iter()
+                            .map(|cue| cue.get_overlapping_length(gap).as_i64() * interval)
+                            .sum::<i64>()
+                            > 3000
+                });
+                assert_eq!(
+                    leaves_gap_over_reference_speech(&reference, &input, &deltas, interval),
+                    expected
+                );
+            }
+        }
     }
 }

@@ -82,7 +82,7 @@ pub fn sync_file(
         durations,
         total_start,
     )
-    .map(|result| args.json.then_some(result))
+    .map(|result| result.filter(|_| args.json))
 }
 
 pub(crate) struct LoadedInput<'a> {
@@ -156,32 +156,34 @@ pub(crate) fn finish_file(
     args: &Arguments,
     reference_timings: ReferenceTimings,
     total_start: Instant,
-) -> anyhow::Result<serde_json::Value> {
-    let input_encoding = input
-        .file
-        .guessed_encoding()
-        .map(|encoding| format!("guessed input encoding: {encoding}"));
-    let reference_encoding = match &ref_file.file {
-        InputFileHandler::Subtitle(subtitles) => subtitles
-            .guessed_encoding()
-            .map(|encoding| format!("guessed reference encoding: {encoding}")),
-        InputFileHandler::Video(_) => None,
-    };
+) -> anyhow::Result<Option<serde_json::Value>> {
+    let input_encoding = input.file.guessed_encoding();
     let mut synchronized = synchronize(reference_file_path, ref_file, input.path, input.file, args)?;
-    synchronized.warnings.extend(input.warnings);
-    synchronized.warnings.extend(ref_file.warnings_for(reference_file_path));
-    synchronized.warnings.extend(input_encoding);
-    synchronized.warnings.extend(reference_encoding);
-    let write_start = Instant::now();
     let blocked = !args.allow_low_confidence && synchronized.review.is_some();
     let written = !args.dry_run && !blocked;
-    let result = json_result(&synchronized, args, input.output, written, &ref_file.description);
+    let write_start = Instant::now();
+    // Batch failures and refusals can also consume the per-file JSON payload.
+    let result = (args.json || new_output.is_some() || blocked).then(|| {
+        synchronized.warnings.extend(input.warnings);
+        synchronized.warnings.extend(ref_file.warnings_for(reference_file_path));
+        synchronized
+            .warnings
+            .extend(input_encoding.map(|encoding| format!("guessed input encoding: {encoding}")));
+        if let InputFileHandler::Subtitle(subtitles) = &ref_file.file
+            && let Some(encoding) = subtitles.guessed_encoding()
+        {
+            synchronized
+                .warnings
+                .push(format!("guessed reference encoding: {encoding}"));
+        }
+        json_result(&synchronized, args, input.output, written, &ref_file.description)
+    });
     if written {
         if let Some(path) = new_output {
             if let Err(error) = write_new_data_to_file(path, synchronized.data) {
                 return Err(NewOutputFailure {
                     error: error.into(),
-                    result,
+                    result: result.expect("new output has a result"),
                 }
                 .into());
             }
@@ -213,7 +215,7 @@ pub(crate) fn finish_file(
         if !args.dry_run {
             logln!("output not written; use --allow-low-confidence to write it anyway");
         }
-        return Err(LowConfidence(result).into());
+        return Err(LowConfidence(result.expect("refusal has a result")).into());
     }
     Ok(result)
 }

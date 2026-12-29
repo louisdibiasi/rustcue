@@ -30,7 +30,12 @@ def check_legacy(before, after, root):
         (root / f"{name}.srt").write_bytes((fixtures / f"{name}.srt").read_bytes())
     ref, shifted = "reference.srt", "offset.srt"
     cases = [
+        ("no arguments", []),
+        ("long help", ["--help"]),
+        ("short help", ["-h"]),
         ("plain", [ref, shifted, "out.srt"]),
+        ("plain dry run", [ref, shifted, "out.srt", "--dry-run"]),
+        ("plain refusal", [ref, shifted, "out.srt", "--max-offset", "0"]),
         ("replacement", [ref, shifted, "out.srt", "-lg", "--json"]),
         ("splits", [ref, "split.srt", "out.srt", "--json"]),
         ("no splits", [ref, "split.srt", "out.srt", "-l", "--json"]),
@@ -53,6 +58,7 @@ def check_legacy(before, after, root):
     two_cues = "1\r\n00:00:01,000 --> 00:00:02,000\r\nCafé\r\n\r\n2\n00:00:03,000 --> 00:00:04,000\nB\n"
     (root / "two.srt").write_bytes(two_cues.encode())
     for name, contents in {
+        "utf8-bom.srt": b"\xef\xbb\xbf" + two_cues.encode(),
         "utf16.srt": two_cues.replace("Café", "élan").encode("utf-16"),
         "cp1252.srt": two_cues.encode("cp1252"),
         "missing-blank.srt": two_cues.replace("\r\n\r\n2", "\r\n2").encode(),

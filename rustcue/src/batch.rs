@@ -1,9 +1,9 @@
-//! Plan every destination before processing, then run one reference group at a time.
+//! Plan destinations before processing and reuse one prepared reference within each group.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
@@ -302,43 +302,78 @@ fn run(plan: Vec<PlannedFile>, args: &Arguments) -> (i32, Option<Payload>) {
     }
 
     let mut results = vec![Value::Null; plan.len()];
-    for group in groups {
-        let mut prepared = None;
-        for index in group {
-            let job = &plan[index];
-            let start = Instant::now();
-            let result = catch_job(|| {
-                let output = job.destination.as_ref().map_err(|error| anyhow!("{error:#}"))?;
-                let pair = &job.pair;
-                let input = load_input(&pair.input, &pair.output, args)?;
-                let mut timings = Default::default();
-                let reference = prepared.get_or_insert_with(|| {
-                    catch_job(|| {
-                        let (reference, measured) = prepare_timed_reference(&pair.reference, args);
-                        timings = measured;
-                        reference
-                    })
-                });
-                let reference = reference.as_ref().map_err(|error| {
-                    if error_code(error) == 4 {
-                        // Keep the typed missing-tool error in the cache for the other jobs.
-                        return MissingReferenceTools(format!("{error:#}")).into();
+    // Group workers are bounded and process only subtitle references. Media already
+    // uses subprocesses and interactive progress writes directly to the terminal.
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let can_parallel = workers > 1
+        && groups.len() > 1
+        && indicatif::ProgressDrawTarget::stderr().is_hidden()
+        && plan.iter().all(|job| rustcue::is_subtitle_path(&job.pair.reference));
+    if can_parallel {
+        for chunk in groups.chunks(workers) {
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for group in chunk {
+                    let plan = &plan;
+                    handles.push(scope.spawn(move || rustcue::buffer_diagnostics(|| run_group(group, plan, args))));
+                }
+                for handle in handles {
+                    let (files, messages) = handle.join().expect("batch worker panicked");
+                    let _ = io::stderr().lock().write_all(&messages);
+                    for (index, file) in files {
+                        results[index] = file;
                     }
-                    anyhow!("{error:#}")
-                })?;
-                finish_file(&pair.reference, reference, input, Some(output), args, timings, start)
+                }
             });
-            let mut file = file_result(index, &job.pair, result, args);
-            if file["reference"].is_null()
-                && let Some(Ok(reference)) = &prepared
-            {
-                file["reference"] = reference.description.as_str().into();
-                file["warnings"] = json!(reference.warnings_for(&job.pair.reference));
+        }
+    } else {
+        for group in &groups {
+            for (index, file) in run_group(group, &plan, args) {
+                results[index] = file;
             }
-            results[index] = file;
         }
     }
     summarize(results, args)
+}
+
+fn run_group(group: &[usize], plan: &[PlannedFile], args: &Arguments) -> Vec<(usize, Value)> {
+    let mut results = Vec::with_capacity(group.len());
+    let mut prepared = None;
+    for &index in group {
+        let job = &plan[index];
+        let start = Instant::now();
+        let result = catch_job(|| {
+            let output = job.destination.as_ref().map_err(|error| anyhow!("{error:#}"))?;
+            let pair = &job.pair;
+            let input = load_input(&pair.input, &pair.output, args)?;
+            let mut timings = Default::default();
+            let reference = prepared.get_or_insert_with(|| {
+                catch_job(|| {
+                    let (reference, measured) = prepare_timed_reference(&pair.reference, args);
+                    timings = measured;
+                    reference
+                })
+            });
+            let reference = reference.as_ref().map_err(|error| {
+                if error_code(error) == 4 {
+                    // Keep the typed missing-tool error in the cache for the other jobs.
+                    return MissingReferenceTools(format!("{error:#}")).into();
+                }
+                anyhow!("{error:#}")
+            })?;
+            finish_file(&pair.reference, reference, input, Some(output), args, timings, start)
+                .map(|result| result.expect("batch job has a result"))
+        });
+        let mut file = file_result(index, &job.pair, result, args);
+        if file["reference"].is_null()
+            && let Some(Ok(reference)) = &prepared
+        {
+            file["reference"] = reference.description.as_str().into();
+            file["warnings"] = json!(reference.warnings_for(&job.pair.reference));
+        }
+        results.push((index, file));
+    }
+    results
 }
 
 #[derive(Debug, thiserror::Error)]
