@@ -52,22 +52,13 @@ pub struct Aligner;
 
 struct SpanRatingScratch {
     endpoints: Vec<TimePoint>,
-    touching: Vec<usize>,
     slopes: Vec<RatingDeltaDelta>,
 }
 
 impl SpanRatingScratch {
     fn new(reference: &[TimeSpan]) -> Self {
-        let endpoints = reference.iter().flat_map(|span| [span.start(), span.end()]).collect();
-        let touching = reference
-            .windows(2)
-            .enumerate()
-            .filter(|(_, pair)| pair[0].end() == pair[1].start())
-            .map(|(i, _)| 2 * i + 1)
-            .collect();
         Self {
-            endpoints,
-            touching,
+            endpoints: reference.iter().flat_map(|span| [span.start(), span.end()]).collect(),
             slopes: Vec::with_capacity(2 * reference.len()),
         }
     }
@@ -557,10 +548,6 @@ impl Aligner {
         for &ref_span in ref_spans {
             let slope = RatingDelta::compute_rating_delta(ref_span.len(), in_len, score_fn);
             scratch.slopes.extend_from_slice(&[slope, -slope]);
-        }
-        // The four-stream merge processed starts before ends at a shared edge.
-        for &i in &scratch.touching {
-            scratch.slopes.swap(i, i + 1);
         }
 
         out.clear();

@@ -151,7 +151,10 @@ pub fn try_align_nosplit(
     Ok((delta, score.score_as_f64()))
 }
 
-/// Like `align_nosplit`, reusing an already prepared (sorted, non-overlapping, non-zero) reference slice.
+/// Like `align_nosplit`, reusing an already prepared reference slice.
+///
+/// `ref_prepared` must be sorted, without overlaps and without empty spans, as [`prepare_spans`]
+/// returns it. The result is unspecified otherwise.
 ///
 /// # Panics
 ///
@@ -162,6 +165,11 @@ pub fn align_nosplit_prepared(
     list: &[TimeSpan],
     score_fn: impl Fn(TimeDelta, TimeDelta) -> f64 + Copy,
 ) -> (TimeDelta, Score) {
+    debug_assert!(
+        ref_prepared.iter().all(|span| span.start() < span.end())
+            && ref_prepared.windows(2).all(|pair| pair[0].end() <= pair[1].start()),
+        "the reference spans must be prepared"
+    );
     validate_alignment_times(ref_prepared, list).expect("unsupported alignment time range");
     let (list_nonoverlapping, _) = prepare_time_spans(list);
     validate_alignment_times(ref_prepared, &list_nonoverlapping).expect("unsupported alignment time range");

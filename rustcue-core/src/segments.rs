@@ -276,13 +276,6 @@ where
                 self.start,
                 #[inline]
                 |last_segment_end: &mut Point, segment: Segment<D>| {
-                    if *last_segment_end >= segment.end_point {
-                        // DEBUG TODO: remove
-                        println!(
-                            "ANNOTATE segment start {}   segment end {}",
-                            *last_segment_end, segment.end_point
-                        );
-                    }
                     assert!(*last_segment_end < segment.end_point);
 
                     let result = Some(FullSegment {
@@ -1177,8 +1170,9 @@ impl<I: PushIterator<Item = RatingFullSegment>> AggressiveSimplifyRatingPushIter
 
         let first_diff = seg.data.start_rating() - pivot_rating;
         let last_diff = seg.end_rating() - pivot_rating;
-        // SSE2 is guaranteed on x86-64. Each lane uses the same reciprocal and
-        // multiplication, with the same rounding, as the scalar endpoint calculation.
+        // SAFETY: SSE2 is part of every x86-64 processor, and none of these instructions access
+        // memory. Each lane uses the same reciprocal and multiplication, with the same rounding,
+        // as the scalar endpoint calculation.
         unsafe {
             let distances = _mm_set_pd((last - pivot).as_f64(), (seg.span.start - pivot).as_f64());
             let reciprocal = _mm_div_pd(_mm_set1_pd(1.0), distances);
