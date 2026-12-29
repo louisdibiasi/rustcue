@@ -9,6 +9,9 @@ __pycache__/
 *.svg
 !/docs/speed.svg
 !/docs/accuracy.svg
+!/docs/bulk-time.svg
+!/docs/bulk-accuracy.svg
+/bench/bulk-*/
 data
 *.rs.bk
 videos.list

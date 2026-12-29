@@ -68,6 +68,12 @@ Folder mode keeps backups and skips uncertain matches. It scans only the named f
 
 Measured on one Windows 11 PC with generated subtitles and tones, not real films. On 2-minute inputs rustcue and alass took about the same time, and alass was slightly faster with an audio reference. See the [speed details](docs/speed.md).
 
+![100 generated subtitle files: rustcue 3.6 s, alass 3.6 s, ffsubsync 44.5 s.](docs/bulk-time.svg)
+
+![Files correct within 0.5 s out of 100: rustcue 100, alass 100, ffsubsync 75.](docs/bulk-accuracy.svg)
+
+In this bulk test rustcue and alass tie. All 25 files ffsubsync missed have a jump partway through, which a single offset cannot fix. These are generated subtitle references, not real films. See the [bulk test](docs/bulk.md).
+
 ## Limits
 
 *Check the result before deleting a backup. rustcue can refuse an uncertain match, and a bad match can still pass its checks without a warning. The [accuracy tests](docs/accuracy.md) use video files built from book narration; real films and TV are untested.*
