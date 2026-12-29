@@ -21,6 +21,9 @@ const DOS_FLAGS: u32 = FILE_ATTRIBUTE_HIDDEN
     | FILE_ATTRIBUTE_ARCHIVE
     | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
     | FILE_ATTRIBUTE_TEMPORARY;
+// Set by OneDrive pinning and folder compression. They are accepted but not copied: the staged file
+// takes the state its folder gives new files.
+const NOT_COPIED: u32 = FILE_ATTRIBUTE_PINNED | FILE_ATTRIBUTE_UNPINNED | FILE_ATTRIBUTE_COMPRESSED;
 const SECURITY_FIELDS: u32 = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
 // GetVolumeInformationByHandleW filesystem capability flags.
 const PERSISTENT_ACLS: u32 = 0x8;
@@ -179,9 +182,9 @@ fn attributes(file: &File) -> io::Result<u32> {
             "expected a writable regular file without a reparse point",
         ));
     }
-    if attributes & !(DOS_FLAGS | FILE_ATTRIBUTE_NORMAL) != 0 {
+    if attributes & !(DOS_FLAGS | NOT_COPIED | FILE_ATTRIBUTE_NORMAL) != 0 {
         return Err(metadata_error(
-            "unsupported file attributes (such as encryption, compression or offline data)",
+            "unsupported file attributes (such as encryption or offline data)",
         ));
     }
     Ok(attributes & DOS_FLAGS)
@@ -423,13 +426,6 @@ impl Replacement {
         let original = open_target(path, access)?;
         let original_id = identity(&original)?;
         let flags = attributes(&original)?;
-        // FileRenameInformation sets Archive on data files, even on a metadata-only
-        // handle. Refuse before staging or moving the original if it would change.
-        if flags & FILE_ATTRIBUTE_ARCHIVE == 0 {
-            return Err(io::Error::other(
-                "Windows rename sets the Archive attribute, but the destination has it cleared",
-            ));
-        }
         let capabilities = volume_capabilities(&original)?;
         let persistent_acls = capabilities & PERSISTENT_ACLS != 0;
         let original = if persistent_acls {
@@ -570,7 +566,9 @@ impl Replacement {
     fn check_identity(&self, path: &Path) -> io::Result<()> {
         // This handle does not request data access; the original guard supplies it.
         let current = open_target(path, FILE_READ_ATTRIBUTES)?;
-        if identity(&current)? != self.original_id || attributes(&current)? != self.original_flags {
+        if identity(&current)? != self.original_id
+            || (attributes(&current)? ^ self.original_flags) & !FILE_ATTRIBUTE_ARCHIVE != 0
+        {
             return Err(metadata_error("the destination changed during synchronization"));
         }
         Ok(())

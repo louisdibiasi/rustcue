@@ -175,11 +175,12 @@ fn replacement_preserves_destination_metadata() {
         powershell(
             "$ErrorActionPreference='Stop'; [IO.File]::SetAttributes($env:RUSTCUE_TEST_FILE,'Hidden,System,NotContentIndexed')",
         );
-        let refused = rustcue(&[&reference, &reference, &destination], &["--no-split", "-g"]);
-        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("Archive attribute"));
+        // A cleared Archive bit must not block the write; Windows sets it again.
+        let rewritten = rustcue(&[&reference, &destination, &destination], &["--no-split", "-g"]);
+        assert_success(&rewritten);
+        assert_eq!(worst_cue_error(&destination, &[(1000, 2000), (3000, 4000)]), 0);
         assert_eq!(fs::read(&destination).unwrap(), original_bytes);
-        assert_eq!(fs::metadata(&destination).unwrap().file_attributes(), flags & !32);
+        assert_eq!(fs::metadata(&destination).unwrap().file_attributes(), flags);
         assert_eq!(descriptor(), prior);
         for (name, bytes) in streams {
             assert_eq!(fs::read(format!("{}:{name}", destination.display())).unwrap(), bytes);
@@ -2435,5 +2436,42 @@ fn invalid_option_values_are_usage_errors_in_plain_and_json_modes() {
             let value: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
             assert_eq!(value["exit_code"], 2);
         }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_overwrites_pinned_compressed_and_archive_cleared_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let reference = directory.path().join("reference.srt");
+    fs::write(
+        &reference,
+        "1\n00:00:02,000 --> 00:00:03,000\nA\n\n2\n00:00:05,000 --> 00:00:06,000\nB\n",
+    )
+    .unwrap();
+    for (tool, argument) in [("attrib", "+P"), ("attrib", "-A"), ("compact", "/c")] {
+        let target = directory.path().join(format!("{tool}{}.srt", argument.len()));
+        fs::write(
+            &target,
+            "1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:00:04,000 --> 00:00:05,000\nB\n",
+        )
+        .unwrap();
+        let prepared = Command::new(tool).arg(argument).arg(&target).output().unwrap();
+        assert!(prepared.status.success(), "{tool} {argument} failed");
+
+        let output = Command::new(env!("CARGO_BIN_EXE_rustcue"))
+            .arg(&reference)
+            .arg(&target)
+            .arg(&target)
+            .args(["--no-split", "-g"])
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "{tool} {argument}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(fs::read_to_string(&target).unwrap().contains("00:00:02,000"));
     }
 }
