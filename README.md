@@ -74,15 +74,15 @@ Folder mode keeps backups and skips uncertain matches. It scans only the named f
 
 ## Speed
 
-![Median time to align 30-minute generated inputs. Subtitle reference: rustcue 0.088 s, alass 0.157 s, ffsubsync 0.680 s. Audio reference: rustcue 0.352 s, alass 0.607 s, ffsubsync 1.874 s.](docs/speed.svg)
+![Median time to align 30-minute generated inputs. Subtitle reference: rustcue 0.048 s, alass 0.150 s, ffsubsync 0.622 s. Audio reference: rustcue 0.268 s, alass 0.619 s, ffsubsync 1.792 s.](docs/speed.svg)
 
-Measured on one Windows 11 PC with generated subtitles and tones, not real films. On 2-minute inputs rustcue and alass took about the same time, and alass was slightly faster with an audio reference. See the [speed details](docs/speed.md).
+Measured on one Windows 11 PC with generated subtitles and tones, not real films. On 2-minute inputs: subtitle reference rustcue 0.044 s and alass 0.043 s, audio reference 0.137 s and 0.152 s. See the [speed details](docs/speed.md).
 
-![100 generated subtitle files: rustcue 3.4 s, alass 3.4 s, suba 31 s, ffsubsync 44 s, lapse 70 s.](docs/bulk-time.svg)
+![100 generated subtitle files, one launch each: rustcue 3.7 s, alass 3.8 s, suba 32 s, ffsubsync 46 s, lapse 71 s.](docs/bulk-time.svg)
 
 ![Files correct within 0.5 s out of 100: rustcue 100, alass 100, lapse 100, ffsubsync 75, suba 75.](docs/bulk-accuracy.svg)
 
-rustcue ties alass for speed, and ties alass and lapse for correct files. These are generated subtitle references, not real films, and most tools are built mainly for audio. See the [bulk test](docs/bulk.md).
+Launched once per file, rustcue and alass take about the same time; rustcue batch mode does all 100 in 0.12 s. rustcue ties alass and lapse for correct files. These are generated subtitle references, not real films, and most tools are built mainly for audio. See the [bulk test](docs/bulk.md).
 
 ## Limits
 

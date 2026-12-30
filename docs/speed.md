@@ -2,14 +2,14 @@
 
 [Raw numbers](speed-results.json) include all trials, exit codes, peak memory and cue errors. The chart shows the median elapsed time of three runs for the 30-minute cases.
 
-| Median seconds | rustcue 0.5.0 | alass | ffsubsync |
+| Median seconds | rustcue 0.6.0 | alass | ffsubsync |
 | --- | ---: | ---: | ---: |
-| Subtitle reference, 2 min | 0.032 | 0.032 | 0.385 |
-| Subtitle reference, 10 min | 0.042 | 0.043 | 0.440 |
-| Subtitle reference, 30 min | 0.088 | 0.157 | 0.680 |
-| Audio reference, 2 min | 0.181 | 0.158 | 0.667 |
-| Audio reference, 10 min | 0.225 | 0.263 | 0.990 |
-| Audio reference, 30 min | 0.352 | 0.607 | 1.874 |
+| Subtitle reference, 2 min | 0.044 | 0.043 | 0.377 |
+| Subtitle reference, 10 min | 0.047 | 0.058 | 0.427 |
+| Subtitle reference, 30 min | 0.048 | 0.150 | 0.622 |
+| Audio reference, 2 min | 0.137 | 0.152 | 0.666 |
+| Audio reference, 10 min | 0.191 | 0.277 | 0.980 |
+| Audio reference, 30 min | 0.268 | 0.619 | 1.792 |
 
 Each case is a generated subtitle with a constant 2.8 second delay. The audio is a synthetic voiced tone, not speech, with boundaries on whole seconds. These inputs do not measure accuracy or speed on real films. All three tools placed every subtitle-reference cue exactly; with the audio reference their median cue errors were within 0.11 s of each other.
 
