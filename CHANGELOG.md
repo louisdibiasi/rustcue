@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0
+
+- Add batch mode: several subtitle files in one launch with `--out-dir`, or separate reference and subtitle pairs with `--manifest`. A shared reference is read once, outputs are never overwritten and one failure does not stop the others. `--batch` and `--single` choose the mode explicitly.
+- Run batch and folder jobs in parallel, with results and logs in job order.
+- Make alignment faster: long subtitle files use several threads, and release binaries are built with profile-guided optimisation.
+- Inspect each media file once instead of twice when checking embedded subtitles.
+- Expand wildcards in input names on Windows.
+- On Linux and macOS, new output files follow the umask instead of being readable only by their owner.
+
 ## 0.5.2
 
 - Preserve Windows owner, group, DACL, DOS flags and named data streams when replacing an existing subtitle. Refuse the replacement if the required metadata cannot be preserved.
