@@ -321,6 +321,8 @@ fn plan_errors_are_reported_once() {
     assert_eq!(json["error"], format!("invalid batch plan: {message}"));
 }
 
+// macOS filesystems treat these as the same file, so both cannot exist there.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn distinct_names_that_only_match_after_full_uppercasing_are_not_duplicates() {
     let scratch = fixture();
