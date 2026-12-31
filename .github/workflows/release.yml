@@ -129,6 +129,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Take the release notes from the changelog
+        run: |
+          awk -v heading="## ${GITHUB_REF_NAME#v}" '$0 == heading {found=1; next} /^## / {found=0} found' CHANGELOG.md > notes.md
+          grep -q . notes.md || { echo "CHANGELOG.md has no section for $GITHUB_REF_NAME" >&2; exit 1; }
+          sed -i '1i ## What changed' notes.md
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: archives
@@ -140,7 +148,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" archives/*.tar.gz archives/*.zip archives/SHA256SUMS --verify-tag --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" archives/*.tar.gz archives/*.zip archives/SHA256SUMS --verify-tag --notes-file notes.md --generate-notes
 
   # Uses crates.io trusted publishing: a short-lived token from GitHub's OIDC, no stored secret.
   crates:
