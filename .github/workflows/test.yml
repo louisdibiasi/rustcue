@@ -25,10 +25,3 @@ jobs:
         run: rustup update stable --no-self-update
       - name: Test
         run: cargo +stable test --workspace --locked
-      - name: Test captured progress
-        shell: pwsh
-        run: |
-          $python = $IsWindows ? 'python' : 'python3'
-          $binary = $IsWindows ? 'target/debug/rustcue.exe' : 'target/debug/rustcue'
-          & $python -B packaging/check_progress.py $binary
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

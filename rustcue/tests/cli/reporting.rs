@@ -685,3 +685,61 @@ fn windows_overwrites_pinned_compressed_and_archive_cleared_files() {
         assert!(fs::read_to_string(&target).unwrap().contains("00:00:02,000"));
     }
 }
+
+/// The percentage in a line that AutoSubSync's matcher for alass progress accepts:
+/// `^\s*\d+\s*/\s*\d+\s+\[[=>\- ]+\]\s*(\d{1,3}(?:\.\d+)?)\s*%.*$`
+fn alass_progress(line: &str) -> Option<u32> {
+    let (counts, rest) = line.split_once('[')?;
+    let (bar, percent) = rest.split_once(']')?;
+    let (position, total) = counts.trim_end().split_once('/')?;
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    (is_number(position.trim())
+        && is_number(total.trim())
+        && !bar.is_empty()
+        && bar.chars().all(|c| "=>- ".contains(c)))
+    .then(|| percent.trim().strip_suffix('%')?.parse().ok())?
+}
+
+#[test]
+fn opt_in_progress_lines_change_nothing_else() {
+    let scratch = Scratch::new("alass-progress");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_data/rename-baseline");
+    let run = |flags: &[&str], opt_in: bool| {
+        let output = scratch.path("fixed.srt");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rustcue"));
+        command
+            .args([&data.join("reference.srt"), &data.join("offset.srt"), &output])
+            .arg("-g")
+            .args(flags)
+            .env("TERM", "dumb")
+            .env_remove("RUSTCUE_ALASS_PROGRESS")
+            .stdin(Stdio::null());
+        if opt_in {
+            command.env("RUSTCUE_ALASS_PROGRESS", "1");
+        }
+        let result = command.output().unwrap();
+        assert_success(&result);
+        (
+            result.stdout,
+            String::from_utf8(result.stderr).unwrap(),
+            fs::read(output).unwrap(),
+        )
+    };
+    for flags in [&[][..], &["--json"]] {
+        let (stdout, stderr, subtitle) = run(flags, false);
+        let with_progress = run(flags, true);
+        let percentages: Vec<_> = with_progress.1.lines().filter_map(alass_progress).collect();
+        assert!((3..=11).contains(&percentages.len()), "{percentages:?}");
+        assert!(percentages.is_sorted_by(|a, b| a < b), "{percentages:?}");
+        assert_eq!((percentages[0], percentages.last()), (0, Some(&100)));
+        let other_lines: String = with_progress
+            .1
+            .split_inclusive('\n')
+            .filter(|line| alass_progress(line.trim_end()).is_none())
+            .collect();
+        assert_eq!(
+            (with_progress.0, other_lines, with_progress.2),
+            (stdout, stderr, subtitle)
+        );
+    }
+}
