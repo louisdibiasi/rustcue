@@ -6,7 +6,7 @@ use rustcue_core::{TimeDelta as AlgTimeDelta, TimeSpan as AlgTimeSpan, get_timel
 
 use rustcue::{VideoFileHandler, timings_to_alg_timespans};
 
-use crate::audio_alignment::review_audio;
+use crate::audio_alignment::{BoundaryMove, DIFFERENT_BOUNDARY, boundary_alternatives, review_audio};
 
 use super::fitting::has_splits;
 
@@ -138,6 +138,13 @@ pub(super) fn leaves_gap_over_reference_speech(
     })
 }
 
+pub(super) struct AudioReview {
+    /// Why the fit needs a review, if it does.
+    pub reason: Option<&'static str>,
+    /// Cues that could belong on the other side of a timing jump.
+    pub disputed: Vec<String>,
+}
+
 pub(super) fn verify_audio_timing(
     audio: &VideoFileHandler,
     reference_speech: &[TimeSpan],
@@ -145,14 +152,18 @@ pub(super) fn verify_audio_timing(
     proposed: &[TimeSpan],
     matched: &[bool],
     offsets_ms: &[i64],
-) -> Option<&'static str> {
+) -> AudioReview {
+    let refuse = |reason| AudioReview {
+        reason: Some(reason),
+        disputed: Vec::new(),
+    };
     if proposed.iter().any(|span| span.start.msecs() < -1000) {
-        return Some("the fit moves cues more than one second before the start of the reference");
+        return refuse("the fit moves cues more than one second before the start of the reference");
     }
     if let Some(end) = audio.audio_end()
         && proposed.iter().any(|span| (span.end - end).msecs() > 1000)
     {
-        return Some("the corrected cues extend beyond the audio");
+        return refuse("the corrected cues extend beyond the audio");
     }
     let mut ordered: Vec<_> = proposed
         .iter()
@@ -165,7 +176,7 @@ pub(super) fn verify_audio_timing(
     if let Some(end) = reference_speech.iter().map(|span| span.end).max()
         && ordered.iter().any(|&(_, span)| (span.start - end).msecs() >= 5000)
     {
-        return Some("the last cues extend beyond the detected speech or reference cues");
+        return refuse("the last cues extend beyond the detected speech or reference cues");
     }
     let cues: Vec<_> = ordered
         .into_iter()
@@ -176,7 +187,58 @@ pub(super) fn verify_audio_timing(
             )
         })
         .collect();
-    review_audio(&timings_to_alg_timespans(audio.timespans(), 1), &cues)
+    let speech = [reference_speech, audio.timespans()].map(|spans| timings_to_alg_timespans(spans, 1));
+    let alternatives = boundary_alternatives([&speech[0], &speech[1]], &cues);
+    let reason = review_audio(&speech[1], &cues)
+        .or_else(|| prefers_another_boundary(&alternatives).then_some(DIFFERENT_BOUNDARY));
+    AudioReview {
+        reason,
+        disputed: dispute_warnings(&cues, &alternatives, reason == Some(DIFFERENT_BOUNDARY)),
+    }
+}
+
+/// Both detectors together support other cues around a jump better than the proposed ones.
+fn prefers_another_boundary(alternatives: &[BoundaryMove]) -> bool {
+    alternatives.iter().any(|other| other.gain > 0.0)
+}
+
+/// Names both placements of the cues at a jump unless the audio clearly rules the other one out.
+/// A refusal over a boundary always names the most likely one.
+fn dispute_warnings(cues: &[(AlgTimeSpan, AlgTimeDelta)], alternatives: &[BoundaryMove], refused: bool) -> Vec<String> {
+    // On the tuning recordings this names 95% of the misplaced cuts and half of the right ones,
+    // see docs/accuracy.md. Every jump already has a warning, so this only adds where to look.
+    const RULED_OUT_GAIN: f64 = -0.5;
+    let best = alternatives
+        .iter()
+        .map(|other| other.gain)
+        .fold(f64::NEG_INFINITY, f64::max);
+    alternatives
+        .iter()
+        .filter(|other| other.gain > RULED_OUT_GAIN || (refused && other.gain >= best))
+        .map(|other| {
+            let start = cues[other.cues.start].0.start();
+            let subject = match other.cues.len() {
+                1 => "the cue".to_string(),
+                count => format!("the {count} cues starting"),
+            };
+            format!(
+                "uncertain cut: {subject} at {} could belong at {} instead; check both places",
+                timestamp(start.as_i64()),
+                timestamp((start + other.shift).as_i64())
+            )
+        })
+        .collect()
+}
+
+fn timestamp(ms: i64) -> String {
+    let ms = ms.max(0);
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        ms / 3_600_000,
+        ms / 60_000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
 }
 
 #[cfg(test)]
@@ -361,5 +423,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_disputed_cut_names_both_placements() {
+        let span = |a: i64, b: i64| AlgTimeSpan::new(a.into(), b.into());
+        let (zero, later) = (AlgTimeDelta::zero(), AlgTimeDelta::from_i64(6000));
+        let speech = [
+            span(1000, 2000),
+            span(4000, 5000),
+            span(9000, 12_000),
+            span(15_000, 16_000),
+        ];
+        let misplaced = [(speech[0], zero), (span(10_000, 11_000), later), (speech[3], later)];
+        let alternatives = boundary_alternatives([&speech, &speech], &misplaced);
+        assert!(prefers_another_boundary(&alternatives));
+        assert_eq!(
+            dispute_warnings(&misplaced, &alternatives, false),
+            ["uncertain cut: the cue at 00:00:10.000 could belong at 00:00:04.000 instead; check both places"]
+        );
+
+        let right = [(speech[0], zero), (speech[1], zero), (speech[3], later)];
+        let speech = right.map(|(cue, _)| cue);
+        let alternatives = boundary_alternatives([&speech, &speech], &right);
+        assert!(!prefers_another_boundary(&alternatives));
+        assert!(dispute_warnings(&right, &alternatives, false).is_empty());
+        // The independent check can still refuse, and then the user needs a place to look.
+        assert_eq!(dispute_warnings(&right, &alternatives, true).len(), 1);
     }
 }

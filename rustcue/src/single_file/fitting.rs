@@ -10,7 +10,7 @@ use rustcue_core::{
 use rustcue::NoProgressInfo;
 
 use crate::arguments::Arguments;
-use crate::audio_alignment::cue_score;
+use crate::audio_alignment::{BOUNDARY_EDGE_WEIGHT, cue_score};
 
 use super::review::timing_jumps;
 
@@ -128,11 +128,9 @@ pub(super) fn robust_splits(
 
     let reference = prepare_spans(reference);
     let edge_tolerance = (500 / interval).max(1) as f64;
+    let support = |cue| cue_score(&reference, cue, edge_tolerance, BOUNDARY_EDGE_WEIGHT);
     let jump_cost = input.len().min(reference.len()) as f64 * split_penalty / 1000.0;
-    let mut previous: Vec<_> = offsets
-        .iter()
-        .map(|&offset| cue_score(&reference, input[0] + offset, edge_tolerance))
-        .collect();
+    let mut previous: Vec<_> = offsets.iter().map(|&offset| support(input[0] + offset)).collect();
     let mut next = previous.clone();
     let mut backtrack = Vec::with_capacity(input.len() - 1);
     // Choose the best ordered path over cue/offset pairs. Each cue contributes at most
@@ -149,7 +147,7 @@ pub(super) fn robust_splits(
                     predecessor = source;
                 }
             }
-            next[target] = best + cue_score(&reference, cues[1] + offset, edge_tolerance);
+            next[target] = best + support(cues[1] + offset);
             predecessors.push(predecessor);
         }
         backtrack.push(predecessors);
@@ -188,6 +186,23 @@ mod tests {
         assert_eq!(
             robust_splits(&reference, &input, 1, 7.0, &initial),
             [zero, zero, later, later]
+        );
+    }
+
+    #[test]
+    fn a_cue_belongs_where_speech_starts_with_it_rather_than_inside_long_speech() {
+        // The detector missed the end of the second line, so long speech covers the cue better.
+        let reference = [
+            span(1000, 2000),
+            span(4000, 4600),
+            span(9000, 12_000),
+            span(15_000, 16_000),
+        ];
+        let input = [span(1000, 2000), span(4000, 5000), span(9000, 10_000)];
+        let (zero, later) = (AlgTimeDelta::zero(), AlgTimeDelta::from_i64(6000));
+        assert_eq!(
+            robust_splits(&reference, &input, 1, 7.0, &[zero, later, later]),
+            [zero, zero, later]
         );
     }
 }

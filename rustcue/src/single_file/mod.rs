@@ -452,19 +452,22 @@ pub fn synchronize(
             ) + delta
         })
         .collect();
+    let mut disputed = Vec::new();
     let (fit_review, fallback_review, audio_review) =
         if let (InputFileHandler::Video(video), Some(audio)) = (ref_file, &reference.review_audio) {
             let fit = (timing_jumps(&all_spans, &alg_deltas, args.interval).rewind_ms > 0)
                 .then_some("timing jumps put cues out of order")
                 .or_else(|| {
-                    verify_audio_timing(
+                    let review = verify_audio_timing(
                         audio,
                         video.timespans(),
                         inc_file.timespans(),
                         &corrected_timespans,
                         &inc_mask,
                         &offsets_ms,
-                    )
+                    );
+                    disputed = review.disputed;
+                    review.reason
                 });
             (fit, None, true)
         } else {
@@ -515,11 +518,12 @@ pub fn synchronize(
 
     let mut warnings = Vec::new();
     let starts = |spans: &[TimeSpan]| spans.iter().map(|span| span.start.msecs()).collect::<Vec<_>>();
-    for warning in jump_warnings(
+    let jumps = jump_warnings(
         &starts(inc_file.timespans()),
         &offsets_ms,
         &starts(&corrected_timespans),
-    ) {
+    );
+    for warning in jumps.into_iter().chain(disputed) {
         logln!("warn: {warning}");
         warnings.push(warning);
     }

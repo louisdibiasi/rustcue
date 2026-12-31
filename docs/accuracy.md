@@ -45,6 +45,32 @@ Sources: [German recording](https://archive.org/details/ueber_die_weiber_librivo
 
 The scripts `bench/review_040_build.py` and `bench/review_040_compare.py` reproduce this comparison from the workspace root on Windows. The builder downloads and checksum-verifies the two recordings and requires that the `review-040-independent` output directory does not already exist. The comparison expects a fresh 0.3.0 release binary at `target/review-v030/target/release/rustcue.exe` and the current release binary at `target/release/rustcue.exe`. Set `RUSTCUE_FFMPEG_PATH` and `RUSTCUE_FFPROBE_PATH` when FFmpeg and FFprobe are not on PATH. Both scripts require the Python dependencies listed below.
 
+## Cuts at many places (after 0.6.0)
+
+The tests above edit each video at one place. One place says little about cuts, because the result depends on what is said there. `bench/benchmark_cut_positions.py` edits up to 24 places in each of the 14 videos, with cuts of 3, 7 and 15 seconds and insertions of 8 and 35 seconds. Half of the 3,416 cases are noisy: a tenth of the cues is missing and cue edges are moved by a random 0.1 to 0.2 seconds, with ends about 0.15 seconds late.
+
+| Tuning and reserved readers together | 0.6.0 | Current |
+| --- | ---: | ---: |
+| Bad proposals | 780 | 644 |
+| Bad files written | 463 | 306 |
+| Bad files written without any warning | 114 | 103 |
+| Good files written | 2,493 | 2,546 |
+| Good proposals refused | 143 | 226 |
+
+The bad files written fell from 291 to 189 for the tuning readers and from 172 to 117 for the reserved readers. 90 more cases are written correctly, and 37 that 0.6.0 wrote correctly are now refused or wrong. 14 cases that 0.6.0 refused or got right are now written with a bad cue. All 14 have a timing warning. No case that was right or warned about before became wrong without a warning. The 56 cases of the two benchmarks above have the same errors and write decisions as with 0.6.0.
+
+What changed for audio references with a timing jump:
+
+- When choosing between two offsets for a cue, half of its score now comes from where speech starts and ends, instead of a quarter. In dense dialogue, speech covers a cue almost anywhere.
+- A fit is refused if the two speech detectors together prefer other cues around a jump. The earlier check with one detector is unchanged.
+- A warning names both places for the cues at a jump, unless the audio clearly rules the other place out. It appeared for 193 of the 201 bad files written with a jump, and for 1,295 of the 2,488 good ones. The other place it names is not always the right one.
+
+The English cut with the 7.14-second error is still written. Both detectors prefer the wrong place, so the audio cannot settle it. The new warning names both places: `uncertain cut: the cue at 00:02:04.580 could belong at 00:01:57.508 instead; check both places`.
+
+Shortening the detected speech by the detector's trailing hold time fixed that case and looked better on 24 cases, but not on this larger set: bad files written rose from 463 to 563, and the median error of the noisy cases grew. It is not used.
+
+These are still constructed narration videos. Films and TV were not tested.
+
 ## Reproduce the tuning run
 
 From a source checkout in PowerShell, use Python 3 with PyAV and NumPy, Rust with a C compiler, and FFmpeg and FFprobe. The corpus builder uses the manifest to verify source sizes and checksums. `--offline` uses an existing source cache. Choose an unused name for a rebuild and a fresh output directory for each benchmark run. Source audio, generated videos and benchmark outputs belong outside the checkout.

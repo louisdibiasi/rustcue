@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Audio references: place the cues around a cut better, refuse a fit if both speech detectors together prefer another cut, and name both possible places of an uncertain cue in a warning. Output can differ from 0.6.0 for audio references with timing jumps. See [the measurements](docs/accuracy.md).
+
 ## 0.6.0
 
 - Add batch mode: several subtitle files in one launch with `--out-dir`, or separate reference and subtitle pairs with `--manifest`. A shared reference is read once, outputs are never overwritten and one failure does not stop the others. `--batch` and `--single` choose the mode explicitly.
