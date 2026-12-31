@@ -1,14 +1,26 @@
 # Integrations
 
-rustcue accepts a reference, an input subtitle and an output path as separate arguments. Audio/video references need FFmpeg and FFprobe; subtitle references do not. Paths and tools must be accessible to the calling process.
-
-These commands were exercised with the repository's `test_data/rename-baseline` fixtures from the workspace root:
+Pass three separate arguments in this order. Use a subprocess argument array so filenames with spaces stay intact. Audio and video references need FFmpeg and FFprobe on PATH or set through `RUSTCUE_FFMPEG_PATH` and `RUSTCUE_FFPROBE_PATH`.
 
 ```text
-rustcue test_data/rename-baseline/reference.srt test_data/rename-baseline/offset.srt output.srt --json --dry-run --no-split -g
+rustcue REFERENCE INPUT_SUBTITLE OUTPUT_SUBTITLE --json --dry-run
 ```
 
-Use `--dry-run` to calculate without writing. It also works with `--folder`, reporting files that would change without creating backups. Preview cannot guarantee later writes will succeed. `--json` supports single-file jobs, batch jobs and `--list-tracks`. It is unavailable with `--folder` and the `_` extraction mode. Progress goes to stderr. With `--json`, stdout contains one JSON object, except when you ask for help or the version. A process killed or failing before startup may produce no JSON.
+Capture stdout and stderr separately. Read the process exit code and check `schema_version`, `status` and `written` in the JSON. A preview writes nothing. For writes, a three-path invocation can replace its destination. Use [batch jobs](#batch-jobs) for ordered per-file results and fresh destinations.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Completed, including preview or an explicit low-confidence override |
+| 1 | Input, processing, write or result-delivery failure |
+| 2 | Invalid command syntax or batch plan |
+| 3 | Low-confidence refusal |
+| 4 | FFmpeg or FFprobe unavailable for a media job or `--list-tracks` |
+
+`--json` supports single-file jobs, batch jobs and `--list-tracks`. It is unavailable with `--folder` and the `_` extraction mode. With `--json`, stdout contains one JSON object for a CLI result. Help and version print text and exit 0. A process killed or failing before startup may produce no JSON.
+
+### Progress with AutoSubSync
+
+Set `RUSTCUE_ALASS_PROGRESS=1` in the environment that launches AutoSubSync. rustcue then emits newline-delimited alass-style percentages on redirected stderr. Each eligible stage has its own 0–100% range. Use the exit code and JSON to determine the outcome, since a stage can finish before a refusal or write error. Parallel jobs with buffered diagnostics omit these rows. The opt-in adds lines to captured logs and leaves JSON stdout intact. Without it, redirected stderr keeps its existing diagnostics.
 
 ## JSON schema 1
 
@@ -16,7 +28,7 @@ Use `--dry-run` to calculate without writing. It also works with `--folder`, rep
 
 Single-file jobs refuse to write low-confidence alignments for every reference type. `--allow-low-confidence` permits a write, including when `--max-offset` is exceeded; JSON retains `low_confidence` and the warning, and a dry run never writes. Folder jobs skip low-confidence results. A single-file write can replace an existing output without a backup. Folder mode backs up each changed subtitle. Every timing jump is reported on stderr and in JSON warnings; it does not itself block a write. Recoverable decode errors are reported on stderr. Warnings also describe low confidence, guessed encoding, negative timing and IDX restrictions.
 
-A handled error contains `schema_version`, `status: "error"`, `exit_code`, and `error`. Code 0 means completed, 1 means an input, processing or write failure, 2 means a command-line syntax error, and 3 means a low-confidence single-file result was refused. Code 4 means a required FFmpeg or FFprobe executable could not run for a single-file media reference or `--list-tracks`. Folder jobs return 1 for failures, including missing tools, and 0 for skipped low-confidence files. Human progress goes to stderr. Clap help and version exit 0. Check the process code even if JSON cannot be parsed.
+A handled error contains `schema_version`, `status: "error"`, `exit_code`, and `error`. Folder jobs return 1 for failures, including missing tools, and 0 when low-confidence skips are the only issue. Check the process code even if JSON cannot be parsed.
 
 `--max-offset` measures the movement of each timestamp that would be saved. It includes FPS scaling, zero clamping, format rounding and IDX delay. The `offsets_ms` field still describes the fitted alignment. SRT warnings label the input or selected reference when timing-shaped dialogue may contain missing cues.
 
@@ -36,7 +48,7 @@ rustcue --batch --manifest jobs.json [options]
 
 `--out-dir` uses each input's basename and extension. Create the destination directory before running the command. One input selects the single-file schema, and two or more inputs select the batch schema. `--batch` forces batch even for one input. `--single` requires one input and accepts the three-positional form. Quote paths containing spaces and put `--` before input names starting with a hyphen. On Windows, rustcue expands `*` and `?` in the last part of an input path and sorts the matches by name. Other shells expand wildcards themselves.
 
-A UTF-8 manifest has `schema_version: 1` and a nonempty ordered `jobs` array. Relative paths are resolved from the manifest's directory. Options such as `--max-offset`, `--subtitle-track`, and `--dry-run` apply to every job.
+A UTF-8 manifest has `schema_version: 1` and a nonempty ordered `jobs` array. Use trusted manifests. They can name absolute paths or paths that leave the manifest directory. Relative paths are resolved from the manifest's directory. Options such as `--max-offset`, `--subtitle-track`, and `--dry-run` apply to every job.
 
 ```json
 {
@@ -50,7 +62,9 @@ A UTF-8 manifest has `schema_version: 1` and a nonempty ordered `jobs` array. Re
 
 Outputs must be new with `--out-dir` or `--manifest`. Duplicate destinations and destinations that alias an input or reference invalidate the plan before any alignment or write. Existing destinations and per-file I/O errors fail those jobs. rustcue publishes each successful output without replacing any file that appears at its destination during the run. Batch prepares a shared reference once. When every reference is a subtitle file, up to eight jobs run at the same time (at most half of the CPU threads); batches with a media reference run one job at a time. Diagnostics are grouped by reference and appear as soon as every earlier job is done. The final per-file results follow input or manifest order. Batch and output-directory modes are incompatible with `--folder`, `--list-tracks`, and reference extraction.
 
-Batch JSON has `schema_version: 1`, `status: "batch"`, `dry_run`, `written` (true if any file was written), `exit_code`, `summary`, and `files`. The summary counts `total`, `written`, `dry_run`, `needs_review`, and `error`. Each file has a zero-based `index`, `reference_path`, `input_path`, `output_path`, `status`, `exit_code`, `written`, and `warnings`. Completed calculations include the single-file correction fields. Runtime failures include `error`. A low-confidence override keeps the low confidence and warnings. A dry run keeps the per-file refusal codes and writes no files.
+Batch JSON has `schema_version: 1`, `status: "batch"`, `dry_run`, `written` (true if any file was written), `exit_code`, `summary`, and `files`. The summary counts `total`, `written`, `dry_run`, `needs_review`, and `error`. Each file has a zero-based `index`, `reference_path`, `input_path`, `output_path`, `status`, `exit_code`, `written`, and `warnings`. Completed calculations include the single-file correction fields. Runtime failures include `error`.
+
+A batch refusal has per-file status `needs_review`, exit 3 and `written: false`. With `--allow-low-confidence`, an item can have status `written` or `dry_run` while retaining `confidence: "low"` and its warnings. This differs from the single-file `low_confidence` status. Preview still checks for existing destinations, so the same input can yield `needs_review` with a fresh path and `error` with an existing one.
 
 The batch exit code is 0 if every job completed. For mixed results it uses precedence 4 (missing FFmpeg or FFprobe), 1 (runtime failure), then 3 (low-confidence refusal). The CLI returns 2 for invalid syntax or plans and uses the standard error object with `--json`. A stdout delivery failure returns 1, even when files were written.
 
@@ -66,4 +80,4 @@ The callers treat nonzero exit as failure; rustcue's code 4 for missing FFmpeg i
 
 ## Rust library
 
-The workspace example `cargo run --locked --offline -p rustcue-core --example offset` uses `align_nosplit` on millisecond spans and prints a -2000 ms offset. See `rustcue-core/examples/offset.rs`. Core only aligns timing spans: callers supply parsed data and handle encoding, confidence, output and media decoding themselves. The API has not been independently reviewed for stability and its name/ownership on crates.io has not been verified; it is not ready to publish without those checks. Nothing was published.
+The [rustcue-core crate](https://crates.io/crates/rustcue-core) aligns timing spans. Callers supply parsed spans and handle encoding, confidence, output and media decoding. In a source checkout, run `cargo run --locked --offline -p rustcue-core --example offset` to print a −2000 ms offset. The API has not had an independent stability review.
