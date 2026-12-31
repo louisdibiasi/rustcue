@@ -1,6 +1,6 @@
 //! Progress bars and the log on stderr.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
@@ -16,6 +16,7 @@ pub struct ProgressInfo {
     prescaler: i64,
     counter: i64,
     progress_bar: Option<ProgressBar>,
+    pipe_progress: Option<PipeProgress>,
 }
 
 impl ProgressInfo {
@@ -25,6 +26,7 @@ impl ProgressInfo {
             prescaler,
             counter: 0,
             progress_bar: None,
+            pipe_progress: None,
         }
     }
 
@@ -32,9 +34,24 @@ impl ProgressInfo {
         if let Some(init_msg) = &self.init_msg {
             log_stderr(format_args!("{init_msg}"));
         }
-        let target = ProgressDrawTarget::stderr();
         // A buffered job runs next to others, so it must not draw on the shared terminal.
-        if target.is_hidden() || is_buffering_diagnostics() {
+        if is_buffering_diagnostics() {
+            return;
+        }
+        let target = ProgressDrawTarget::stderr();
+        if target.is_hidden() {
+            if steps > 0
+                && std::env::var_os("RUSTCUE_ALASS_PROGRESS").is_some_and(|value| value == "1")
+                && !std::io::stderr().is_terminal()
+            {
+                let progress = PipeProgress {
+                    position: 0,
+                    total: steps as u64,
+                    interval: (steps as u64).div_ceil(10),
+                };
+                progress.report();
+                self.pipe_progress = Some(progress);
+            }
             return;
         }
         let style = ProgressStyle::with_template("{pos} / {len} [{wide_bar}] {percent}% {per_sec} {eta}")
@@ -50,6 +67,8 @@ impl ProgressInfo {
                 bar.inc(1);
                 self.counter = 0;
             }
+        } else if let Some(progress) = &mut self.pipe_progress {
+            progress.inc();
         }
     }
 
@@ -57,6 +76,39 @@ impl ProgressInfo {
         if let Some(bar) = &self.progress_bar {
             bar.finish();
         }
+        if let Some(mut progress) = self.pipe_progress.take() {
+            progress.position = progress.total;
+            progress.report();
+        }
+    }
+}
+
+struct PipeProgress {
+    position: u64,
+    total: u64,
+    interval: u64,
+}
+
+impl PipeProgress {
+    fn inc(&mut self) {
+        if self.position >= self.total {
+            return;
+        }
+        self.position += 1;
+        if self.position < self.total && self.position.is_multiple_of(self.interval) {
+            self.report();
+        }
+    }
+
+    fn report(&self) {
+        let percent = (u128::from(self.position) * 100 / u128::from(self.total)) as usize;
+        let filled = percent / 10;
+        let done = &"=========="[..filled];
+        let remaining = &"----------"[filled..];
+        log_stderr(format_args!(
+            "{} / {} [{done}{remaining}] {percent}%",
+            self.position, self.total
+        ));
     }
 }
 

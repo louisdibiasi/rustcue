@@ -52,7 +52,7 @@ rustcue movie.mkv movie.srt movie.fixed.srt --subtitle-track 2
 
 Use an absolute stream index from `--list-tracks` with `--subtitle-track`. See [embedded references](docs/embedded.md) for the selection rules and limits.
 
-To sync several subtitles against the same reference, pass them with an existing output directory.
+To sync several subtitles against the same reference, create the output directory first. To use a manifest, create `jobs.json` using the [manifest example](docs/integrations.md#batch-jobs).
 
 ```sh
 rustcue movie.mkv --out-dir fixed movie.en.srt movie.fr.srt --dry-run --json
@@ -82,7 +82,7 @@ Measured on one Windows 11 PC with generated subtitles and tones, not real films
 
 ![Files correct within 0.5 s out of 100: rustcue 100, alass 100, lapse 100, ffsubsync 75, suba 75.](docs/bulk-accuracy.svg)
 
-Launched once per file, rustcue and alass take about the same time; rustcue batch mode does all 100 in 0.12 s. rustcue ties alass and lapse for correct files. These are generated subtitle references, not real films, and most tools are built mainly for audio. See the [bulk test](docs/bulk.md).
+Launched once per file, rustcue and alass take about the same time. rustcue, alass and lapse got all 100 generated subtitle-reference pairs correct. Three separate rustcue batch runs took 0.123–0.324 s and produced the same subtitles byte for byte. See the [bulk test](docs/bulk.md).
 
 ## Limits
 
@@ -92,4 +92,4 @@ See [formats and folder behavior](docs/formats.md) and [integrations](docs/integ
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). rustcue is a GPL-3.0-or-later fork of [kaegi/alass](https://github.com/kaegi/alass); see [LICENSE](LICENSE).
+See the [contribution guide](https://github.com/louisdibiasi/rustcue/blob/master/CONTRIBUTING.md). rustcue is a GPL-3.0-or-later fork of [kaegi/alass](https://github.com/kaegi/alass). See [LICENSE](LICENSE).
