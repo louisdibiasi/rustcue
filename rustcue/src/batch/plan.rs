@@ -40,11 +40,8 @@ pub fn read_manifest(path: &Path) -> anyhow::Result<Vec<FilePair>> {
     let read_error = || format!("cannot read '{}'", path.display());
     let file = fs::File::open(path).with_context(read_error)?;
     let metadata = file.metadata().with_context(read_error)?;
-    ensure!(
-        metadata.is_file(),
-        "expected a regular manifest file: '{}'",
-        path.display()
-    );
+    // Pipes are allowed: the read below is bounded whatever the source is.
+    ensure!(!metadata.is_dir(), "the manifest is a directory: '{}'", path.display());
     let check_size = |size| {
         ensure!(
             size <= MAX_MANIFEST_BYTES,
