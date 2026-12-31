@@ -8,29 +8,29 @@
     <text x="24" y="88" font-size="13" font-weight="600" fill="#9da7b3">Subtitle reference, 30 minutes</text>
     <text x="24" y="115" font-size="14" fill="#e6edf3">rustcue</text>
     <rect x="152" y="100" width="378" height="20" rx="3" fill="#21262d" stroke="#30363d"/>
-    <rect x="152" y="100" width="10.10" height="20" rx="3" fill="#58a6ff"/>
-    <text x="616" y="115" text-anchor="end" font-size="14" font-weight="600" fill="#e6edf3">0.048 s</text>
+    <rect x="152" y="100" width="9.12" height="20" rx="3" fill="#58a6ff"/>
+    <text x="616" y="115" text-anchor="end" font-size="14" font-weight="600" fill="#e6edf3">0.047 s</text>
     <text x="24" y="149" font-size="14" fill="#e6edf3">alass</text>
     <rect x="152" y="134" width="378" height="20" rx="3" fill="#21262d" stroke="#30363d"/>
-    <rect x="152" y="134" width="31.55" height="20" rx="3" fill="#8b949e"/>
-    <text x="616" y="149" text-anchor="end" font-size="14" font-weight="600" fill="#e6edf3">0.150 s</text>
+    <rect x="152" y="134" width="28.41" height="20" rx="3" fill="#8b949e"/>
+    <text x="616" y="149" text-anchor="end" font-size="14" font-weight="600" fill="#e6edf3">0.146 s</text>
     <text x="24" y="183" font-size="14" fill="#e6edf3">ffsubsync</text>
     <rect x="152" y="168" width="378" height="20" rx="3" fill="#21262d" stroke="#30363d"/>
-    <rect x="152" y="168" width="131.23" height="20" rx="3" fill="#8b949e"/>
-    <text x="616" y="183" text-anchor="end" font-size="14" font-weight="600" fill="#e6edf3">0.622 s</text>
+    <rect x="152" y="168" width="115.32" height="20" rx="3" fill="#8b949e"/>
+    <text x="616" y="183" text-anchor="end" font-size="14" font-weight="600" fill="#e6edf3">0.591 s</text>
     <text x="24" y="222" font-size="13" font-weight="600" fill="#9da7b3">Audio reference, 30 minutes</text>
     <text x="24" y="249" font-size="14" fill="#e6edf3">rustcue</text>
     <rect x="152" y="234" width="378" height="20" rx="3" fill="#21262d" stroke="#30363d"/>
-    <rect x="152" y="234" width="56.58" height="20" rx="3" fill="#58a6ff"/>
-    <text x="616" y="249" text-anchor="end" font-size="14" font-weight="600" fill="#e6edf3">0.268 s</text>
+    <rect x="152" y="234" width="52.39" height="20" rx="3" fill="#58a6ff"/>
+    <text x="616" y="249" text-anchor="end" font-size="14" font-weight="600" fill="#e6edf3">0.269 s</text>
     <text x="24" y="283" font-size="14" fill="#e6edf3">alass</text>
     <rect x="152" y="268" width="378" height="20" rx="3" fill="#21262d" stroke="#30363d"/>
-    <rect x="152" y="268" width="130.63" height="20" rx="3" fill="#8b949e"/>
-    <text x="616" y="283" text-anchor="end" font-size="14" font-weight="600" fill="#e6edf3">0.619 s</text>
+    <rect x="152" y="268" width="119.14" height="20" rx="3" fill="#8b949e"/>
+    <text x="616" y="283" text-anchor="end" font-size="14" font-weight="600" fill="#e6edf3">0.611 s</text>
     <text x="24" y="317" font-size="14" fill="#e6edf3">ffsubsync</text>
     <rect x="152" y="302" width="378" height="20" rx="3" fill="#21262d" stroke="#30363d"/>
     <rect x="152" y="302" width="378.00" height="20" rx="3" fill="#8b949e"/>
-    <text x="616" y="317" text-anchor="end" font-size="14" font-weight="600" fill="#e6edf3">1.792 s</text>
+    <text x="616" y="317" text-anchor="end" font-size="14" font-weight="600" fill="#e6edf3">1.938 s</text>
     <line x1="24" y1="346" x2="616" y2="346" stroke="#21262d"/>
     <text x="24" y="370" font-size="11.5" fill="#9da7b3">Measured with: rustcue 0.6.0 · alass-cli 2.0.0 (874f02d) · ffsubsync 0.5.1 · FFmpeg 9.1</text>
   </g>
