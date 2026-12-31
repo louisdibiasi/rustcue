@@ -710,3 +710,113 @@ fn rejects_a_cue_ending_well_after_the_audio() {
     );
     assert_eq!(fs::read_to_string(output).unwrap(), "existing subtitle");
 }
+
+/// Asking for progress lines makes rustcue decode without a second process next to it and run
+/// batch jobs one by one. Apart from those lines, nothing may differ from a run without them.
+#[test]
+#[ignore = "needs ffmpeg and ffprobe; run with --include-ignored"]
+fn running_processes_side_by_side_changes_no_result_or_message() {
+    let scratch = Scratch::new("side-by-side");
+    let root = &scratch.0;
+    let speech: Vec<_> = (0..14).map(|n| (2 + n * 4, 4 + n * 4)).collect();
+    let cues = |delay: i64| -> Vec<_> {
+        let ms = |seconds: u32| i64::from(seconds) * 1000 + delay;
+        speech.iter().map(|&(start, end)| (ms(start), ms(end))).collect()
+    };
+    fs::write(root.join("voice.wav"), wav_with_speech(&speech, 60)).unwrap();
+    fs::write(root.join("quiet.wav"), wav_with_speech(&[], 60)).unwrap();
+    fs::write(root.join("broken.mkv"), "not a video").unwrap();
+    scratch.file("late.srt", &timed_srt(&cues(1000)));
+    let ffmpeg = std::env::var_os("RUSTCUE_FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into());
+    for (name, audio, track) in [
+        ("good", "voice.wav", cues(0)),
+        ("wrong", "voice.wav", cues(2000)),
+        ("sparse", "voice.wav", cues(0)[..3].to_vec()),
+        ("quiet", "quiet.wav", cues(0)),
+    ] {
+        let track = scratch.file(&format!("{name}-track.srt"), &timed_srt(&track));
+        let generated = Command::new(&ffmpeg)
+            .current_dir(root)
+            .args(["-v", "error", "-i", audio, "-i"])
+            .arg(&track)
+            .args(["-map", "0:a", "-map", "1:s", "-c", "copy"])
+            .arg(format!("{name}.mkv"))
+            .output()
+            .unwrap();
+        assert_success(&generated);
+    }
+    let mut cut = fs::read(root.join("good.mkv")).unwrap();
+    cut.truncate(cut.len() / 2);
+    fs::write(root.join("cut.mkv"), cut).unwrap();
+
+    let media = [
+        "good.mkv",
+        "wrong.mkv",
+        "cut.mkv",
+        "quiet.mkv",
+        "broken.mkv",
+        "sparse.mkv",
+        "voice.wav",
+    ];
+    let jobs: Vec<_> = media
+        .iter()
+        .map(|name| serde_json::json!({"reference": name, "input": "late.srt", "output": format!("{name}.srt")}))
+        .collect();
+    let manifest = serde_json::json!({"schema_version": 1, "jobs": jobs});
+    fs::write(root.join("jobs.json"), manifest.to_string()).unwrap();
+
+    let run = |args: &[&str], one_by_one: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rustcue"));
+        command
+            .current_dir(root)
+            .args(args)
+            .args(["--json", "-g"])
+            .env_remove("RUSTCUE_ALASS_PROGRESS")
+            .stdin(Stdio::null());
+        if one_by_one {
+            command.env("RUSTCUE_ALASS_PROGRESS", "1");
+        }
+        let run = command.output().unwrap();
+        let written: Vec<_> = media
+            .iter()
+            .map(|name| {
+                let path = root.join(format!("{name}.srt"));
+                let bytes = fs::read(&path).ok();
+                let _ = fs::remove_file(path);
+                bytes
+            })
+            .collect();
+        let without_addresses = |line: &str| -> String {
+            let words = line.split(' ').map(|word| {
+                if word.starts_with("0x") || word.len() == 17 && word.ends_with(']') {
+                    ""
+                } else {
+                    word
+                }
+            });
+            words.collect::<Vec<_>>().join(" ")
+        };
+        let messages: Vec<_> = String::from_utf8(run.stderr)
+            .unwrap()
+            .lines()
+            .filter(|line| super::reporting::alass_progress(line).is_none())
+            .map(without_addresses)
+            .collect();
+        let result: serde_json::Value =
+            serde_json::from_str(&without_addresses(&String::from_utf8(run.stdout).unwrap())).unwrap();
+        (run.status.code(), result, messages, written)
+    };
+    for name in media {
+        let args = [name, "late.srt", &format!("{name}.srt")];
+        assert_eq!(run(&args, false), run(&args, true), "{name}");
+    }
+    let batch = ["--batch", "--manifest", "jobs.json"];
+    let parallel = run(&batch, false);
+    assert_eq!(parallel, run(&batch, true));
+    let references: Vec<_> = (0..media.len())
+        .map(|n| parallel.1["files"][n]["reference"].clone())
+        .collect();
+    assert_eq!(references[0], "embedded subtitle stream 1");
+    assert_eq!((&references[1], &references[5]), (&"audio".into(), &"audio".into()));
+    assert_eq!(parallel.0, Some(1));
+}

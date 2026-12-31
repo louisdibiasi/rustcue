@@ -9,7 +9,7 @@ use rustcue::errors::InputFileErrorKind;
 use rustcue::video_decoder::MediaProbe;
 use rustcue::{
     FpsReference, InputFileHandler, ProgressInfo, SubtitleDiagnostic, SubtitleFileHandler, VideoFileHandler,
-    is_subtitle_path, line_filter, timings_to_alg_timespans, video_decoder,
+    buffer_diagnostics, is_subtitle_path, line_filter, timings_to_alg_timespans, video_decoder, write_diagnostics,
 };
 
 use crate::arguments::Arguments;
@@ -86,6 +86,7 @@ pub fn prepare_reference_file(
         VideoFileHandler::open_probed_with_review(path, args.audio_index, progress, timings, probe)
     };
     let mut decoded_audio = None;
+    let mut waiting_audio = None;
     let mut probe = None;
     if !subtitle_reference && !args.force_audio && args.audio_index.is_none() {
         let start = Instant::now();
@@ -93,12 +94,29 @@ pub fn prepare_reference_file(
             if let Some(timings) = &mut decode_timings {
                 timings.ffprobe += start.elapsed();
             }
-            let selected = crate::embedded::choose(&media, args.subtitle_track, |subtitle| {
-                let (alignment, review) = decoded_audio
-                    .get_or_insert_with(|| extract_audio(decode_timings.take(), media.audio.as_ref()))
-                    .as_ref()
-                    .ok()?;
-                Some(crate::embedded::agrees_with_audio(subtitle, alignment, review))
+            // Every outcome without a selected track needs the audio: to check a subtitle track or
+            // to replace it. Start decoding while FFmpeg reads the subtitles from the same file.
+            // Its log is held back until the audio is needed, so progress could not be shown.
+            let decode_ahead = verify_audio
+                && args.overlap_extraction
+                && args.subtitle_track.is_none()
+                && crate::embedded::has_automatic_candidate(&media)
+                && !rustcue::shows_progress();
+            let selected = std::thread::scope(|scope| {
+                let mut ahead = decode_ahead.then(|| {
+                    let (timings, probe) = (decode_timings.take(), media.audio.as_ref());
+                    scope.spawn(move || buffer_diagnostics(|| extract_audio(timings, probe)))
+                });
+                let selected = crate::embedded::choose(&media, args.subtitle_track, |subtitle| {
+                    let decode = || match ahead.take() {
+                        Some(ahead) => log_waiting(finish_thread(ahead)),
+                        None => extract_audio(decode_timings.take(), media.audio.as_ref()),
+                    };
+                    let (alignment, review) = decoded_audio.get_or_insert_with(decode).as_ref().ok()?;
+                    Some(crate::embedded::agrees_with_audio(subtitle, alignment, review))
+                });
+                waiting_audio = ahead.map(finish_thread);
+                selected
             });
             probe = media.audio;
             selected
@@ -122,6 +140,9 @@ pub fn prepare_reference_file(
                 logln!("warning: embedded subtitle selection failed: {error:#}; using audio");
             }
             Ok(None) => (),
+        }
+        if let Some(audio) = waiting_audio {
+            decoded_audio = Some(log_waiting(audio));
         }
     }
     let (mut ref_file, review_audio) = if let Some(audio) = decoded_audio {
@@ -193,6 +214,15 @@ pub fn prepare_reference_file(
         path: path.to_path_buf(),
         matched: OnceLock::new(),
     })
+}
+
+fn finish_thread<T>(thread: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+fn log_waiting<T>((result, messages): (T, Vec<u8>)) -> T {
+    write_diagnostics(&messages);
+    result
 }
 
 /// A wrong guess often goes unnoticed, because most encodings accept any text.

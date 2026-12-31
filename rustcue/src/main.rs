@@ -67,8 +67,8 @@ fn run(argv: Vec<OsString>) -> anyhow::Result<(i32, Option<Payload>)> {
     }
 }
 
-/// Each worker of a folder job can keep one FFmpeg process busy.
-const MAX_FOLDER_WORKERS: usize = 4;
+/// Each worker of a folder or batch job with media can keep one FFmpeg process busy.
+const MAX_MEDIA_WORKERS: usize = 4;
 
 fn available_threads() -> usize {
     std::thread::available_parallelism().map_or(1, usize::from)
@@ -78,7 +78,7 @@ fn sync_folder(folder: &Path, args: &crate::arguments::Arguments) -> anyhow::Res
     let total_start = Instant::now();
     let plan = rustcue::folder::plan_folder(folder, args.recursive)?;
 
-    let workers = available_threads().min(MAX_FOLDER_WORKERS);
+    let workers = available_threads().min(MAX_MEDIA_WORKERS);
     let job_args = args.shared_by(workers.min(plan.pairs.len()));
     let outcomes = rustcue::folder::sync_all_parallel(
         &plan,

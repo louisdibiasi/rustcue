@@ -40,10 +40,7 @@ impl ProgressInfo {
         }
         let target = ProgressDrawTarget::stderr();
         if target.is_hidden() {
-            if steps > 0
-                && std::env::var_os("RUSTCUE_ALASS_PROGRESS").is_some_and(|value| value == "1")
-                && !std::io::stderr().is_terminal()
-            {
+            if steps > 0 && writes_progress_lines() {
                 let progress = PipeProgress {
                     position: 0,
                     total: steps as u64,
@@ -144,6 +141,18 @@ pub fn buffer_diagnostics<T>(work: impl FnOnce() -> T) -> (T, Vec<u8>) {
     (result, messages)
 }
 
+/// Whether decoding shows its progress while it runs, in a terminal or as opt-in lines.
+#[doc(hidden)]
+pub fn shows_progress() -> bool {
+    !is_buffering_diagnostics() && (!ProgressDrawTarget::stderr().is_hidden() || writes_progress_lines())
+}
+
+/// Whether progress was requested as lines on a redirected stderr.
+#[doc(hidden)]
+pub fn writes_progress_lines() -> bool {
+    std::env::var_os("RUSTCUE_ALASS_PROGRESS").is_some_and(|value| value == "1") && !std::io::stderr().is_terminal()
+}
+
 fn is_buffering_diagnostics() -> bool {
     DIAGNOSTICS.with_borrow(Option::is_some)
 }
@@ -160,7 +169,9 @@ pub fn log_stderr(message: std::fmt::Arguments<'_>) {
     }
 }
 
-pub(crate) fn write_diagnostics(messages: &[u8]) {
+/// Write messages collected by `buffer_diagnostics`.
+#[doc(hidden)]
+pub fn write_diagnostics(messages: &[u8]) {
     let captured = DIAGNOSTICS.with_borrow_mut(|buffer| {
         let Some(bytes) = buffer else { return false };
         bytes.extend_from_slice(messages);

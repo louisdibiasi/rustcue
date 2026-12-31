@@ -688,7 +688,7 @@ fn windows_overwrites_pinned_compressed_and_archive_cleared_files() {
 
 /// The percentage in a line that AutoSubSync's matcher for alass progress accepts:
 /// `^\s*\d+\s*/\s*\d+\s+\[[=>\- ]+\]\s*(\d{1,3}(?:\.\d+)?)\s*%.*$`
-fn alass_progress(line: &str) -> Option<u32> {
+pub(crate) fn alass_progress(line: &str) -> Option<u32> {
     let (counts, rest) = line.split_once('[')?;
     let (bar, percent) = rest.split_once(']')?;
     let (position, total) = counts.trim_end().split_once('/')?;

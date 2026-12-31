@@ -1,6 +1,8 @@
-//! Give active Windows publications time to clean up before the default Ctrl+C exit.
+//! Give active Windows publications and process launches time to finish before the default Ctrl+C
+//! exit.
 
 use std::io;
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
@@ -39,6 +41,20 @@ pub fn exit_if_console_interrupted() {
     }
 }
 
+/// Starts a child process, unless rustcue is being interrupted. The caller then waits for the
+/// handler to end the process. A new child would miss the signal.
+///
+/// Windows creates a process suspended. If its parent exits before `CreateProcess` returns, the
+/// child stays suspended forever, so the handler has to wait for this too.
+pub fn spawn_child(command: &mut Command) -> io::Result<Child> {
+    loop {
+        if let Ok(_delay) = ExitDelay::start() {
+            return command.spawn();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub(crate) fn check_interrupted() -> io::Result<()> {
     if INTERRUPTED.load(SeqCst) {
         Err(io::ErrorKind::Interrupted.into())
@@ -47,9 +63,10 @@ pub(crate) fn check_interrupted() -> io::Result<()> {
     }
 }
 
-pub(crate) struct Publication;
+/// Work that the Ctrl+C handler waits for.
+pub(crate) struct ExitDelay;
 
-impl Publication {
+impl ExitDelay {
     pub(crate) fn start() -> io::Result<Self> {
         // Count first, then check for interruption. The sequentially consistent ordering
         // ensures either the handler sees this guard or this guard sees the signal.
@@ -60,7 +77,7 @@ impl Publication {
     }
 }
 
-impl Drop for Publication {
+impl Drop for ExitDelay {
     fn drop(&mut self) {
         ACTIVE.fetch_sub(1, SeqCst);
     }

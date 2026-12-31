@@ -20,7 +20,7 @@ Capture stdout and stderr separately. Read the process exit code and check `sche
 
 ### Progress with AutoSubSync
 
-Set `RUSTCUE_ALASS_PROGRESS=1` in the environment that launches AutoSubSync. rustcue then emits newline-delimited alass-style percentages on redirected stderr. Each eligible stage has its own 0–100% range. Use the exit code and JSON to determine the outcome, since a stage can finish before a refusal or write error. Parallel jobs with buffered diagnostics omit these rows. The opt-in adds lines to captured logs and leaves JSON stdout intact. Without it, redirected stderr keeps its existing diagnostics.
+Set `RUSTCUE_ALASS_PROGRESS=1` in the environment that launches AutoSubSync. rustcue then emits newline-delimited alass-style percentages on redirected stderr. Each eligible stage has its own 0–100% range. Use the exit code and JSON to determine the outcome, since a stage can finish before a refusal or write error. Parallel jobs with buffered diagnostics omit these rows. The opt-in adds lines to captured logs and leaves JSON stdout intact. Without it, redirected stderr keeps its existing diagnostics. With it, media batches run one job at a time and embedded subtitles are read before the audio, so that progress is live.
 
 ## JSON schema 1
 
@@ -48,7 +48,7 @@ rustcue --batch --manifest jobs.json [options]
 
 `--out-dir` uses each input's basename and extension. Create the destination directory before running the command. One input selects the single-file schema, and two or more inputs select the batch schema. `--batch` forces batch even for one input. `--single` requires one input and accepts the three-positional form. Quote paths containing spaces and put `--` before input names starting with a hyphen. On Windows, rustcue expands `*` and `?` in the last part of an input path and sorts the matches by name. Other shells expand wildcards themselves.
 
-A UTF-8 manifest has `schema_version: 1` and a nonempty ordered `jobs` array. Use trusted manifests. They can name absolute paths or paths that leave the manifest directory. Relative paths are resolved from the manifest's directory. Options such as `--max-offset`, `--subtitle-track`, and `--dry-run` apply to every job.
+A UTF-8 manifest has `schema_version: 1` and a nonempty ordered `jobs` array. Use trusted manifests. They can name absolute paths or paths that leave the manifest directory. Relative paths are resolved from the manifest's directory. Options such as `--max-offset`, `--subtitle-track`, and `--dry-run` apply to every job. Batches with different media references run up to four jobs, each with one FFmpeg process at a time. Results and diagnostics keep the job order.
 
 ```json
 {

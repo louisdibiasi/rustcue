@@ -77,15 +77,35 @@ enum ReferenceKey<Identity> {
 /// Memory grows with the workers: each one holds the score curves of one subtitle.
 const MAX_SUBTITLE_WORKERS: usize = 8;
 
+/// A Windows short name such as `LONGNA~1.SRT` can turn out to be a second name of the output that
+/// another job creates. Which of the two is written then depends on which comes first.
+fn may_be_short_name(path: &Path) -> bool {
+    cfg!(windows)
+        && path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().contains('~'))
+}
+
+/// How many jobs run at once. Each one can keep an FFmpeg process busy, so media batches use no
+/// more workers than folder mode, and only one for jobs that wait for the same reference anyway.
+fn worker_count(plan: &[PlannedFile], threads: usize, writes_progress_lines: bool) -> usize {
+    if plan.iter().any(|job| may_be_short_name(&job.pair.output)) {
+        return 1;
+    }
+    if plan.iter().all(|job| rustcue::is_subtitle_path(&job.pair.reference)) {
+        return (threads / 2).min(MAX_SUBTITLE_WORKERS).min(plan.len());
+    }
+    if writes_progress_lines {
+        // Parallel jobs hold back their log, and with it the progress that was asked for.
+        return 1;
+    }
+    threads
+        .min(crate::MAX_MEDIA_WORKERS)
+        .min(group_by_reference(plan).len())
+}
+
 fn run(plan: Vec<PlannedFile>, args: &Arguments) -> (i32, Option<Payload>) {
-    // Media references already keep FFmpeg subprocesses busy, so those batches stay serial.
-    let subtitles_only = plan.iter().all(|job| rustcue::is_subtitle_path(&job.pair.reference));
-    let workers = if subtitles_only {
-        (crate::available_threads() / 2).min(MAX_SUBTITLE_WORKERS)
-    } else {
-        1
-    };
-    let workers = workers.min(plan.len());
+    let workers = worker_count(&plan, crate::available_threads(), rustcue::writes_progress_lines());
     let results = run_jobs(&plan, &args.shared_by(workers), workers);
     summarize(results, args)
 }
@@ -358,6 +378,38 @@ fn summarize(files: Vec<Value>, args: &Arguments) -> (i32, Option<Payload>) {
 mod tests {
     use super::*;
     use std::fs;
+
+    fn plan_for(root: &Path, references: &[&str]) -> Vec<PlannedFile> {
+        fs::write(root.join("in.srt"), "").unwrap();
+        let pairs = references.iter().enumerate().map(|(index, reference)| {
+            fs::write(root.join(reference), "").unwrap();
+            FilePair {
+                reference: root.join(reference),
+                input: root.join("in.srt"),
+                output: root.join(format!("out{index}.srt")),
+            }
+        });
+        preflight(pairs.collect()).unwrap()
+    }
+
+    #[test]
+    fn media_batches_run_one_job_per_reference_up_to_a_limit() {
+        let scratch = tempfile::tempdir().unwrap();
+        let workers =
+            |references: &[&str], threads, lines| worker_count(&plan_for(scratch.path(), references), threads, lines);
+        let media = ["a.mkv", "b.mkv", "c.mkv", "d.mkv", "e.mkv", "f.mkv"];
+        assert_eq!(workers(&media, 24, false), 4);
+        assert_eq!(workers(&media, 2, false), 2);
+        assert_eq!(workers(&media[..3], 24, false), 3);
+        assert_eq!(workers(&["a.mkv"; 5], 24, false), 1);
+        assert_eq!(workers(&["a.mkv", "a.mkv", "b.srt"], 24, false), 2);
+        assert_eq!(workers(&media, 24, true), 1);
+        assert_eq!(workers(&["a.srt"; 5], 24, true), 5);
+
+        let mut plan = plan_for(scratch.path(), &media);
+        plan[3].pair.output = scratch.path().join("LONGNA~1.SRT");
+        assert_eq!(worker_count(&plan, 24, false), if cfg!(windows) { 1 } else { 4 });
+    }
 
     /// Two groups whose jobs alternate, with inputs that fail before and after the reference is
     /// needed. Logs and results must not show how many workers ran them.

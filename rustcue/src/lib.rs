@@ -29,7 +29,13 @@ use subparse::{SubtitleFormat, get_subtitle_format_err, parse_bytes};
 
 #[cfg(windows)]
 #[doc(hidden)]
-pub use console_interrupt::{exit_if_console_interrupted, register_console_interrupt_handler};
+pub use console_interrupt::{exit_if_console_interrupted, register_console_interrupt_handler, spawn_child};
+
+#[cfg(not(windows))]
+#[doc(hidden)]
+pub fn spawn_child(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    command.spawn()
+}
 #[doc(hidden)]
 pub use file_output::{file_identity, write_new_data_to_file};
 pub use file_output::{read_file_to_bytes, write_data_to_file};
@@ -38,9 +44,9 @@ pub use framerate::FpsReference;
 pub use framerate::guess_fps_ratio;
 #[doc(hidden)]
 pub use ordered::{OrderedLog, run_ordered};
-#[doc(hidden)]
-pub use progress::buffer_diagnostics;
 pub use progress::{NoProgressInfo, ProgressInfo, log_stderr, print_error_chain};
+#[doc(hidden)]
+pub use progress::{buffer_diagnostics, shows_progress, write_diagnostics, writes_progress_lines};
 pub use subtitle::{MAX_FPS, MIN_FPS, SubtitleDiagnostic};
 
 pub const PKG_VERSION: Option<&'static str> = option_env!("CARGO_PKG_VERSION");

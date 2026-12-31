@@ -285,12 +285,13 @@ pub fn check_tools() -> Result<(), MissingToolsError> {
     let missing: Vec<String> = [("ffmpeg", ffmpeg_path()), ("ffprobe", ffprobe_path())]
         .into_iter()
         .filter_map(|(program, path)| {
-            let status = Command::new(&path)
+            let mut command = Command::new(&path);
+            command
                 .arg("-version")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+                .stderr(Stdio::null());
+            let status = crate::spawn_child(&mut command).and_then(|mut child| child.wait());
             match status {
                 Ok(status) if status.success() => None,
                 Ok(status) => Some(format!("{program} ('{}': exited with {status})", path.display())),
@@ -477,19 +478,19 @@ impl VideoDecoderFFmpegBinary {
         mut timings: Option<&mut super::DecodeTimings>,
         duration: Option<f64>,
     ) -> Result<T, DecoderError> {
-        let mut ffmpeg_process: Child = Command::new(ffmpeg_path)
+        let mut command = Command::new(ffmpeg_path);
+        command
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|source| {
-                DecoderErrorKind::FailedSpawningSubprocess {
-                    path: ffmpeg_path.to_path_buf(),
-                    args: args.to_vec(),
-                }
-                .with_source(source)
-            })?;
+            .stdout(Stdio::piped());
+        let mut ffmpeg_process: Child = crate::spawn_child(&mut command).map_err(|source| {
+            DecoderErrorKind::FailedSpawningSubprocess {
+                path: ffmpeg_path.to_path_buf(),
+                args: args.to_vec(),
+            }
+            .with_source(source)
+        })?;
 
         let mut stdout: ChildStdout = ffmpeg_process.stdout.take().unwrap();
         let stderr_reader = drain(ffmpeg_process.stderr.take().expect("stderr is piped"));
@@ -632,19 +633,19 @@ impl VideoDecoderFFmpegBinary {
     }
 
     fn get_metadata(file_path: &Path, ffprobe_path: &Path, args: &[OsString]) -> Result<Metadata, DecoderError> {
-        let mut child = Command::new(ffprobe_path)
+        let mut command = Command::new(ffprobe_path);
+        command
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|source| {
-                DecoderErrorKind::FailedSpawningSubprocess {
-                    path: ffprobe_path.to_path_buf(),
-                    args: args.to_vec(),
-                }
-                .with_source(source)
-            })?;
+            .stdout(Stdio::piped());
+        let mut child = crate::spawn_child(&mut command).map_err(|source| {
+            DecoderErrorKind::FailedSpawningSubprocess {
+                path: ffprobe_path.to_path_buf(),
+                args: args.to_vec(),
+            }
+            .with_source(source)
+        })?;
         const MAX_PROBE_BYTES: u64 = 8 * 1024 * 1024;
         let mut stdout = child.stdout.take().expect("stdout was piped");
         let mut stderr = child.stderr.take().expect("stderr was piped");

@@ -159,6 +159,8 @@ pub struct Arguments {
 
     /// How many threads one alignment may use. Not an option; the result does not depend on it.
     pub align_threads: usize,
+    /// Whether a job may run a second FFmpeg process next to the one that decodes the audio.
+    pub overlap_extraction: bool,
 }
 
 impl Arguments {
@@ -166,6 +168,7 @@ impl Arguments {
     pub fn shared_by(&self, workers: usize) -> Self {
         Self {
             align_threads: (self.align_threads / workers.max(1)).max(1),
+            overlap_extraction: self.overlap_extraction && workers <= 1,
             ..self.clone()
         }
     }
@@ -536,6 +539,7 @@ pub fn parse_args(argv: Vec<OsString>) -> anyhow::Result<(Job, Arguments)> {
         timings: matches.get_flag("timings"),
         max_offset_ms: max_offset_ms(&matches)?,
         align_threads: crate::available_threads(),
+        overlap_extraction: true,
     };
     Ok((job, args))
 }

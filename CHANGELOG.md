@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Audio references: place the cues around a cut better, refuse a fit if both speech detectors together prefer another cut or if it jumps every few cues, and name both possible places of an uncertain cue in a warning. Output can differ from 0.6.0 for audio references with timing jumps. See [the measurements](docs/accuracy.md).
+- Run up to four batch jobs at once when they use different audio or video references. When stderr is redirected, decode the audio while the embedded subtitles are read. Results, messages and their order stay the same.
+- On Windows, Ctrl+C no longer leaves an FFmpeg process behind that was just being started.
 
 ## 0.6.0
 

@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 #[cfg(windows)]
-use crate::console_interrupt::{Publication, check_interrupted};
+use crate::console_interrupt::{ExitDelay, check_interrupted};
 use crate::errors::*;
 #[cfg(windows)]
 use crate::windows_replace;
@@ -80,7 +80,7 @@ fn stage_output(path: &Path, d: Vec<u8>, replace: bool) -> std::result::Result<(
         Err(error) => return Err(write_error(error)),
     };
     #[cfg(windows)]
-    let _publication = Publication::start().map_err(write_error)?;
+    let _publication = ExitDelay::start().map_err(write_error)?;
     #[cfg(windows)]
     if existing.is_some() {
         let staged = windows_replace::Replacement::prepare(&output, &d, false).map_err(write_error)?;

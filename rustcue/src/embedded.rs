@@ -60,11 +60,11 @@ fn local_media_path(path: &Path) -> anyhow::Result<PathBuf> {
 }
 
 fn read_tool_output(tool_name: &str, command: &mut Command, limit: u64) -> anyhow::Result<Vec<u8>> {
-    let mut child = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = rustcue::spawn_child(command)
         .map_err(|error| rustcue::video_decoder::MissingToolsError::launch(tool_name, command.get_program(), error))?;
     let mut stdout = child.stdout.take().expect("stdout was piped");
     let mut stderr = child.stderr.take().expect("stderr was piped");
@@ -220,6 +220,18 @@ pub fn agrees_with_audio(sub: &SubtitleFileHandler, alignment: &VideoFileHandler
     crate::audio_alignment::embedded_timing_matches(&timings_to_alg_timespans(audio.timespans(), 1), &cues)
 }
 
+fn automatic_candidate(stream: &Stream) -> bool {
+    let title = stream.tags.title.as_deref().unwrap_or("").to_lowercase();
+    is_text(stream)
+        && stream.disposition.forced == 0
+        && !["forced", "signs", "sign only"].iter().any(|s| title.contains(s))
+}
+
+/// Whether `choose` will read a subtitle track without being told which one.
+pub fn has_automatic_candidate(media: &Media) -> bool {
+    media.probe.streams.iter().any(automatic_candidate)
+}
+
 pub fn choose(
     Media {
         path, probe: metadata, ..
@@ -248,10 +260,7 @@ pub fn choose(
         );
         return Ok(Some((sub, index)));
     }
-    let eligible = candidates.into_iter().filter(|stream| {
-        let title = stream.tags.title.as_deref().unwrap_or("").to_lowercase();
-        stream.disposition.forced == 0 && !["forced", "signs", "sign only"].iter().any(|s| title.contains(s))
-    });
+    let eligible = candidates.into_iter().filter(|stream| automatic_candidate(stream));
     for stream in eligible.take(MAX_AUTOMATIC_TRACKS) {
         let sub = match extract(path, stream.index) {
             Ok(sub) => sub,
