@@ -4,6 +4,8 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
 
+#[cfg(windows)]
+use crate::console_interrupt::{Publication, check_interrupted};
 use crate::errors::*;
 #[cfg(windows)]
 use crate::windows_replace;
@@ -78,10 +80,12 @@ fn stage_output(path: &Path, d: Vec<u8>, replace: bool) -> std::result::Result<(
         Err(error) => return Err(write_error(error)),
     };
     #[cfg(windows)]
+    let _publication = Publication::start().map_err(write_error)?;
+    #[cfg(windows)]
     if existing.is_some() {
-        return windows_replace::Replacement::prepare(&output, &d, false)
-            .and_then(|staged| staged.install(&output, true))
-            .map_err(write_error);
+        let staged = windows_replace::Replacement::prepare(&output, &d, false).map_err(write_error)?;
+        check_interrupted().map_err(write_error)?;
+        return staged.install(&output, true).map_err(write_error);
     }
     #[cfg_attr(not(unix), expect(unused_mut))]
     let mut builder = tempfile::Builder::new();
@@ -98,6 +102,8 @@ fn stage_output(path: &Path, d: Vec<u8>, replace: bool) -> std::result::Result<(
         file.as_file().set_permissions(permissions).map_err(write_error)?;
     }
     file.as_file().sync_all().map_err(write_error)?;
+    #[cfg(windows)]
+    check_interrupted().map_err(write_error)?;
     publish_output(file, &output, replace).map_err(write_error)
 }
 

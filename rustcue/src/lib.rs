@@ -7,6 +7,8 @@ use std::result::Result;
 
 use errors::*;
 
+#[cfg(windows)]
+mod console_interrupt;
 pub mod errors;
 mod file_output;
 pub mod folder;
@@ -25,6 +27,9 @@ mod windows_replace;
 use subparse::timetypes::*;
 use subparse::{SubtitleFormat, get_subtitle_format_err, parse_bytes};
 
+#[cfg(windows)]
+#[doc(hidden)]
+pub use console_interrupt::{exit_if_console_interrupted, register_console_interrupt_handler};
 #[doc(hidden)]
 pub use file_output::{file_identity, write_new_data_to_file};
 pub use file_output::{read_file_to_bytes, write_data_to_file};

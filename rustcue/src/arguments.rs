@@ -427,7 +427,7 @@ pub fn parse_args(argv: Vec<OsString>) -> anyhow::Result<(Job, Arguments)> {
             let inputs = crate::wildcard::expand_all(inputs)
                 .map_err(|error| clap::Error::raw(clap::error::ErrorKind::ValueValidation, format!("{error:#}\n")))?;
             #[cfg(not(windows))]
-            let inputs: Vec<_> = inputs.collect();
+            let inputs: Vec<_> = inputs.take(crate::batch::MAX_BATCH_JOBS + 1).collect();
             if matches.get_flag("single") && inputs.len() != 1 {
                 return Err(usage_error("--single requires exactly one input").into());
             }

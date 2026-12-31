@@ -265,6 +265,153 @@ fn invalid_manifest_or_bare_extra_input_is_a_usage_error() {
 }
 
 #[test]
+fn manifest_outputs_must_name_a_file_without_a_directory_suffix() {
+    let scratch = fixture();
+    let root = scratch.path();
+    let mut paths = vec!["out/trailing.srt/", "out/trailing.srt/."];
+    if cfg!(windows) {
+        paths.extend(["out\\trailing.srt\\", "out\\trailing.srt\\."]);
+    }
+    for output in paths {
+        let jobs = json!({"schema_version": 1, "jobs": [
+            {"reference": "ref.srt", "input": "a.srt", "output": output}
+        ]});
+        fs::write(root.join("jobs.json"), jobs.to_string()).unwrap();
+        let run = cli(root, &["--batch", "--manifest=jobs.json", "--json"]);
+        let error = result(&run, 2);
+        assert!(error["error"].as_str().unwrap().contains("expected an output filename"));
+        assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn oversized_manifest_reports_the_size_limit_before_parsing() {
+    let scratch = fixture();
+    let root = scratch.path();
+    let path = root.join("jobs.json");
+    // An oversized file is rejected before parsing its invalid trailing data.
+    fs::write(&path, r#"{"schema_version":1,"jobs":[]}"#).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(4 * 1024 * 1024 + 1)
+        .unwrap();
+    let error = result(&cli(root, &["--batch", "--manifest=jobs.json", "--json"]), 2);
+    assert!(error["error"].as_str().unwrap().contains("4 MiB size limit"), "{error}");
+}
+
+#[test]
+fn oversized_manifest_reports_the_job_limit_before_preflight() {
+    let scratch = fixture();
+    let root = scratch.path();
+    let job = json!({"reference": "ref.srt", "input": "a.srt", "output": "out/a.srt"});
+    let jobs = json!({"schema_version": 1, "jobs": vec![job; 10_001]});
+    fs::write(root.join("jobs.json"), jobs.to_string()).unwrap();
+    let error = result(&cli(root, &["--batch", "--manifest=jobs.json", "--json"]), 2);
+    assert!(error["error"].as_str().unwrap().contains("10000-job limit"), "{error}");
+    assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 0);
+}
+
+#[test]
+fn shared_reference_failures_describe_each_jobs_own_path() {
+    let scratch = fixture();
+    let root = scratch.path();
+    fs::write(root.join("broken-a.srt"), "not a subtitle").unwrap();
+    fs::hard_link(root.join("broken-a.srt"), root.join("broken-b.srt")).unwrap();
+    let jobs = json!({"schema_version": 1, "jobs": [
+        {"reference": "broken-a.srt", "input": "a.srt", "output": "out/a.srt"},
+        {"reference": "broken-b.srt", "input": "a.srt", "output": "out/b.srt"}
+    ]});
+    fs::write(root.join("jobs.json"), jobs.to_string()).unwrap();
+    let run = cli(root, &["--batch", "--manifest=jobs.json", "--json", "--dry-run"]);
+    let value = result(&run, 1);
+    for (index, (own, other)) in [("broken-a.srt", "broken-b.srt"), ("broken-b.srt", "broken-a.srt")]
+        .into_iter()
+        .enumerate()
+    {
+        let error = value["files"][index]["error"].as_str().unwrap();
+        assert!(error.contains(own) && !error.contains(other), "{error}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn manifest_cannot_read_its_new_output_through_a_short_alias() {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let scratch = fixture();
+    let root = scratch.path();
+    let long = root.join("out/long Windows generated subtitle filename.srt");
+    fs::write(&long, INPUT).unwrap();
+    let wide: Vec<_> = long.as_os_str().encode_wide().chain([0]).collect();
+    let mut short = vec![0; 32768];
+    // Both buffers are valid for the indicated lengths, and `wide` is NUL-terminated.
+    let length = unsafe { GetShortPathNameW(wide.as_ptr(), short.as_mut_ptr(), short.len() as u32) } as usize;
+    assert!(
+        length > 0 && length < short.len(),
+        "{}",
+        std::io::Error::last_os_error()
+    );
+    let short = std::path::PathBuf::from(std::ffi::OsString::from_wide(&short[..length]));
+    let short = root.join("out").join(short.file_name().unwrap());
+    if short.file_name() == long.file_name() {
+        eprintln!("8.3 alias generation is disabled on the test volume");
+        return;
+    }
+    assert!(rustcue::file_identity(&long).unwrap() == rustcue::file_identity(&short).unwrap());
+
+    let run_manifest = |jobs: Value| {
+        let manifest = json!({"schema_version": 1, "jobs": jobs});
+        fs::write(root.join("jobs.json"), manifest.to_string()).unwrap();
+        cli(root, &["--batch", "--manifest=jobs.json", "--json", "-g"])
+    };
+    let first = json!({"reference": "ref.srt", "input": "a.srt", "output": long});
+    let another_output = json!({"reference": "ref.srt", "input": "a.srt", "output": short});
+    let input_alias = json!({"reference": "ref.srt", "input": short, "output": "out/dependent.srt"});
+    let reference_alias = json!({"reference": short, "input": "a.srt", "output": "out/dependent-ref.srt"});
+    for conflict in [&another_output, &input_alias, &reference_alias] {
+        let value = result(&run_manifest(json!([first, conflict])), 2);
+        assert_eq!(value["status"], "error");
+        assert_eq!(fs::read(&long).unwrap(), INPUT.as_bytes());
+    }
+    fs::remove_file(&long).unwrap();
+    assert!(!short.exists());
+    // A media job forces serial processing. Its missing input keeps FFmpeg out of the test.
+    let serial = json!({"reference": "media.mkv", "input": "missing.srt", "output": "out/control.srt"});
+    let run = run_manifest(json!([first, input_alias, reference_alias, serial]));
+    let value = result(&run, 1);
+    assert!(short.exists(), "the published file did not receive the expected alias");
+    assert_eq!(value["summary"]["written"], 1, "{value}");
+    assert!(
+        value["files"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("before the batch")
+    );
+    assert!(
+        value["files"][2]["error"]
+            .as_str()
+            .unwrap()
+            .contains("before the batch")
+    );
+    assert!(!root.join("out/dependent.srt").exists());
+    assert!(!root.join("out/dependent-ref.srt").exists());
+
+    // The alias of a new output exists only after publication. The second job's no-clobber
+    // write must fail even though both output paths were free during preflight.
+    let expected = fs::read(&long).unwrap();
+    fs::remove_file(&long).unwrap();
+    let distinct_input = json!({"reference": "ref.srt", "input": "ref.srt", "output": short});
+    let run = run_manifest(json!([first, distinct_input, serial]));
+    let value = result(&run, 1);
+    assert_eq!(value["files"][0]["status"], "written");
+    assert_eq!(value["files"][1]["status"], "error");
+    assert_eq!(fs::read(&short).unwrap(), expected);
+}
+
+#[test]
 fn confidence_refusal_and_override_reuse_single_file_checks() {
     let scratch = fixture();
     let root = scratch.path();
@@ -386,6 +533,33 @@ fn wildcards_in_the_last_component_are_expanded_in_name_order() {
         error["error"].as_str().unwrap().contains("no files match 'in/x*.srt'"),
         "{error}"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn question_mark_matches_one_original_unicode_character() {
+    let scratch = fixture();
+    let root = scratch.path();
+    fs::write(root.join("i.srt"), INPUT).unwrap();
+    fs::write(root.join("\u{130}.srt"), INPUT).unwrap();
+    let args = ["ref.srt", "--batch", "--out-dir=out", "?.srt", "--dry-run", "--json"];
+    let value = result(&cli(root, &args), 0);
+    assert_eq!(value["files"][0]["input_path"], "a.srt");
+    assert_eq!(value["files"][1]["input_path"], "i.srt");
+    assert_eq!(value["files"][2]["input_path"], "\u{130}.srt");
+}
+
+#[cfg(windows)]
+#[test]
+fn wildcard_job_limit_counts_matches_across_patterns() {
+    let scratch = fixture();
+    let mut args = vec!["ref.srt", "--batch", "--out-dir=out", "--dry-run", "--json"];
+    // Each pattern matches the fixture's four subtitles, while the arguments still fit in
+    // the Windows command line. The limit should be reported before preflight sees duplicates.
+    args.extend(std::iter::repeat_n("*.srt", 2_501));
+    let error = result(&cli(scratch.path(), &args), 2);
+    assert!(error["error"].as_str().unwrap().contains("10000-job limit"), "{error}");
+    assert_eq!(fs::read_dir(scratch.path().join("out")).unwrap().count(), 0);
 }
 
 #[cfg(unix)]

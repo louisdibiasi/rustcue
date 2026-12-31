@@ -23,6 +23,13 @@ use plan::{FilePair, PlannedFile, preflight, read_manifest};
 #[error("invalid batch plan")]
 pub struct InvalidPlan(#[source] anyhow::Error);
 
+pub(crate) const MAX_BATCH_JOBS: usize = 10_000;
+
+pub(crate) fn check_job_count(count: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(count <= MAX_BATCH_JOBS, "batch exceeds the {MAX_BATCH_JOBS}-job limit");
+    Ok(())
+}
+
 pub fn run_list(
     reference: &Path,
     inputs: Vec<PathBuf>,
@@ -30,6 +37,7 @@ pub fn run_list(
     batch: bool,
     args: &Arguments,
 ) -> anyhow::Result<(i32, Option<Payload>)> {
+    check_job_count(inputs.len()).map_err(InvalidPlan)?;
     if !out_dir.is_dir() {
         return Err(InvalidPlan(anyhow!("output directory '{}' must already exist", out_dir.display())).into());
     }
@@ -111,7 +119,7 @@ fn group_by_reference(plan: &[PlannedFile]) -> Vec<Vec<usize>> {
 /// A reference that the first job to need it prepares for its whole group.
 #[derive(Default)]
 struct SharedReference {
-    prepared: OnceLock<anyhow::Result<PreparedReference>>,
+    prepared: OnceLock<Result<PreparedReference, (PathBuf, anyhow::Error)>>,
     /// What preparing it logged. Written with the first job of the plan that uses the reference,
     /// whichever job prepared it.
     log: OnceLock<Vec<u8>>,
@@ -155,14 +163,7 @@ fn run_jobs(plan: &[PlannedFile], args: &Arguments, workers: usize) -> Vec<Value
         workers,
         |position| {
             let (group, index, _) = queue[position];
-            run_job(
-                index,
-                &plan[index].pair,
-                &plan[index].destination,
-                &reference_of(group),
-                args,
-                buffered,
-            )
+            run_job(index, &plan[index], &reference_of(group), args, buffered)
         },
         |position,
          FinishedJob {
@@ -198,18 +199,17 @@ fn run_jobs(plan: &[PlannedFile], args: &Arguments, workers: usize) -> Vec<Value
     results
 }
 
-fn run_job(
-    index: usize,
-    pair: &FilePair,
-    destination: &anyhow::Result<PathBuf>,
-    shared: &SharedReference,
-    args: &Arguments,
-    buffered: bool,
-) -> FinishedJob {
+fn run_job(index: usize, job: &PlannedFile, shared: &SharedReference, args: &Arguments, buffered: bool) -> FinishedJob {
+    let pair = &job.pair;
     let start = Instant::now();
     let (input, before) = capture(buffered, || {
         catch_job(|| {
-            let output = destination.as_ref().map_err(|error| anyhow!("{error:#}"))?;
+            let output = job.destination.as_ref().map_err(|error| anyhow!("{error:#}"))?;
+            anyhow::ensure!(
+                !job.input_missing,
+                "input '{}' did not exist before the batch",
+                pair.input.display()
+            );
             Ok((output, load_input(&pair.input, &pair.output, args)?))
         })
     });
@@ -217,19 +217,36 @@ fn run_job(
     let (result, after) = capture(buffered, || {
         let (output, input) = input?;
         catch_job(|| {
+            anyhow::ensure!(
+                !job.reference_missing,
+                "reference '{}' did not exist before the batch",
+                pair.reference.display()
+            );
             let mut timings = Default::default();
+            let mut prepare = || {
+                catch_job(|| {
+                    let (reference, measured) = prepare_timed_reference(&pair.reference, args);
+                    timings = measured;
+                    reference
+                })
+            };
             let reference = shared.prepared.get_or_init(|| {
-                let (reference, messages) = capture(buffered, || {
-                    catch_job(|| {
-                        let (reference, measured) = prepare_timed_reference(&pair.reference, args);
-                        timings = measured;
-                        reference
-                    })
-                });
+                let (reference, messages) = capture(buffered, &mut prepare);
                 let _ = shared.log.set(messages);
-                reference
+                reference.map_err(|error| (pair.reference.clone(), error))
             });
-            let reference = reference.as_ref().map_err(|error| {
+            let retried;
+            let reference = match reference {
+                Ok(prepared) => Ok(prepared),
+                Err((path, error)) if path.as_os_str() == pair.reference.as_os_str() => Err(error),
+                // The cached error can name the path used to prepare it. Try this alias
+                // itself so the error or success reflects the path supplied by this job.
+                Err(_) => {
+                    retried = prepare();
+                    retried.as_ref()
+                }
+            };
+            let reference = reference.map_err(|error| {
                 if error_code(error) == 4 {
                     // Keep the typed missing-tool error in the cache for the other jobs.
                     return MissingReferenceTools(format!("{error:#}")).into();

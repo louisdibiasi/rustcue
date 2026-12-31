@@ -1,15 +1,17 @@
 //! Reads the list of jobs and checks every path before the first job starts.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, anyhow, ensure};
 use serde::Deserialize;
 
-use super::InvalidPlan;
+use super::{InvalidPlan, check_job_count};
+
+const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,10 +32,33 @@ pub struct PlannedFile {
     pub pair: FilePair,
     // Keep an invalid or unavailable destination as a per-file failure.
     pub destination: anyhow::Result<PathBuf>,
+    pub input_missing: bool,
+    pub reference_missing: bool,
 }
 
 pub fn read_manifest(path: &Path) -> anyhow::Result<Vec<FilePair>> {
-    let bytes = fs::read(path).with_context(|| format!("cannot read '{}'", path.display()))?;
+    let read_error = || format!("cannot read '{}'", path.display());
+    let file = fs::File::open(path).with_context(read_error)?;
+    let metadata = file.metadata().with_context(read_error)?;
+    ensure!(
+        metadata.is_file(),
+        "expected a regular manifest file: '{}'",
+        path.display()
+    );
+    let check_size = |size| {
+        ensure!(
+            size <= MAX_MANIFEST_BYTES,
+            "manifest '{}' exceeds the 4 MiB size limit",
+            path.display()
+        );
+        Ok(())
+    };
+    check_size(metadata.len())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(read_error)?;
+    check_size(bytes.len() as u64)?;
     let mut manifest: Manifest = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
         .with_context(|| format!("cannot parse '{}'", path.display()))?;
     ensure!(
@@ -42,6 +67,7 @@ pub fn read_manifest(path: &Path) -> anyhow::Result<Vec<FilePair>> {
         manifest.schema_version
     );
     ensure!(!manifest.jobs.is_empty(), "manifest must contain at least one job");
+    check_job_count(manifest.jobs.len())?;
     let parent = parent_of(path);
     for (index, pair) in manifest.jobs.iter_mut().enumerate() {
         ensure!(
@@ -78,8 +104,8 @@ fn parent_of(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-/// Equal for two paths that the usual filesystems of this system treat as the same name. Missing
-/// an alias is safe, because publishing an output never replaces a file.
+/// Equal for names that compare the same with the usual rules on this system. The filesystem
+/// also checks aliases when publishing, since a new output must never replace an existing entry.
 #[cfg(windows)]
 fn path_key(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
@@ -117,6 +143,16 @@ fn simple_uppercase(character: char) -> char {
 }
 
 fn output_name(path: &Path) -> anyhow::Result<&OsStr> {
+    let raw = path.as_os_str().as_encoded_bytes();
+    let ends_in_separator = |text: &[u8]| {
+        text.last()
+            .is_some_and(|&byte| std::path::is_separator(char::from(byte)))
+    };
+    ensure!(
+        !ends_in_separator(raw) && !raw.strip_suffix(b".").is_some_and(ends_in_separator),
+        "expected an output filename: '{}'",
+        path.display()
+    );
     let name = path
         .file_name()
         .ok_or_else(|| anyhow!("expected an output filename: '{}'", path.display()))?;
@@ -194,7 +230,12 @@ pub fn preflight(pairs: Vec<FilePair>) -> Result<Vec<PlannedFile>, InvalidPlan> 
                 ))
             }
         };
-        plan.push(PlannedFile { pair, destination });
+        plan.push(PlannedFile {
+            pair,
+            destination,
+            input_missing: false,
+            reference_missing: false,
+        });
     }
 
     // Check names even when a source doesn't exist yet. Also check existing entries by
@@ -211,12 +252,19 @@ pub fn preflight(pairs: Vec<FilePair>) -> Result<Vec<PlannedFile>, InvalidPlan> 
             )));
         }
     }
-    let mut seen_sources = HashSet::new();
-    for file in &plan {
-        for source in [&file.pair.input, &file.pair.reference] {
-            if !seen_sources.insert(source) {
-                continue;
-            }
+    let mut missing_sources = HashMap::new();
+    for file in &mut plan {
+        for (source, missing) in [
+            (&file.pair.input, &mut file.input_missing),
+            (&file.pair.reference, &mut file.reference_missing),
+        ] {
+            let entry = match missing_sources.entry(source.as_os_str()) {
+                Entry::Vacant(entry) => entry,
+                Entry::Occupied(entry) => {
+                    *missing = *entry.get();
+                    continue;
+                }
+            };
             let matches_destination = |path: &Path| {
                 let key = path_key(path);
                 unresolved.contains(&key) || destinations.contains_key(&key)
@@ -229,6 +277,12 @@ pub fn preflight(pairs: Vec<FilePair>) -> Result<Vec<PlannedFile>, InvalidPlan> 
                     source.display()
                 )));
             }
+            // A missing source may resolve to a new output once that output receives an alias
+            // such as a Windows short name. Record absence before any worker can publish.
+            *missing = source
+                .metadata()
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+            entry.insert(*missing);
         }
     }
     Ok(plan)

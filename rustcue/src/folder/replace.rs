@@ -11,6 +11,8 @@ use anyhow::Context;
 #[cfg(not(windows))]
 use tempfile::NamedTempFile;
 
+#[cfg(windows)]
+use crate::console_interrupt::{Publication, check_interrupted};
 use crate::read_file_to_bytes;
 #[cfg(windows)]
 pub(super) use crate::windows_replace::move_noreplace;
@@ -41,8 +43,11 @@ pub(super) fn replace_file(path: &Path, original: &[u8], data: &[u8]) -> anyhow:
         let destination = parent_folder(path)
             .canonicalize()?
             .join(path.file_name().context("missing subtitle name")?);
+        // Keep this alive through the backup, install and any rollback.
+        let _publication = Publication::start()?;
         let replacement = crate::windows_replace::Replacement::prepare(&destination, data, true)?;
         let backup = move_to_backup_using(&destination, original, |candidate| {
+            check_interrupted()?;
             replacement.back_up(&destination, candidate)
         })?;
         replacement

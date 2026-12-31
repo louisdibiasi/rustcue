@@ -212,11 +212,17 @@ fn wait_if_double_clicked() {}
 fn main() -> std::process::ExitCode {
     let argv: Vec<_> = std::env::args_os().collect();
     let no_args = argv.len() <= 1;
+    #[cfg(windows)]
+    if !no_args {
+        rustcue::register_console_interrupt_handler();
+    }
     let (code, payload) = if no_args {
         (2, Some(Payload::Text(usage())))
     } else {
         exit_result(argv)
     };
+    #[cfg(windows)]
+    rustcue::exit_if_console_interrupted();
     if let Some(payload) = payload
         && let Err(error) = payload.deliver(std::io::stdout().lock())
     {
