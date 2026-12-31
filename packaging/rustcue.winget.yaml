@@ -3,7 +3,7 @@
 # FFmpeg (Gyan.FFmpeg) is only needed for video/audio references; add it under
 # Dependencies.PackageDependencies if you prefer installing it automatically.
 PackageIdentifier: louisdibiasi.rustcue
-PackageVersion: 0.6.0
+PackageVersion: 0.7.0
 PackageLocale: en-US
 Publisher: louisdibiasi
 PublisherUrl: https://github.com/louisdibiasi
@@ -11,7 +11,7 @@ PublisherSupportUrl: https://github.com/louisdibiasi/rustcue/issues
 PackageName: rustcue
 PackageUrl: https://github.com/louisdibiasi/rustcue
 License: GPL-3.0-or-later
-LicenseUrl: https://github.com/louisdibiasi/rustcue/blob/v0.6.0/LICENSE
+LicenseUrl: https://github.com/louisdibiasi/rustcue/blob/v0.7.0/LICENSE
 ShortDescription: Automatic language-agnostic subtitle synchronization tool
 Description: Adjusts subtitle timing to match a video, audio, or another subtitle file. GPL-3.0 fork of kaegi/alass. FFmpeg and FFprobe are required for audio and video references.
 Tags:
@@ -25,7 +25,7 @@ Tags:
   - cli
 Commands:
   - rustcue
-ReleaseNotesUrl: https://github.com/louisdibiasi/rustcue/releases/tag/v0.6.0
+ReleaseNotesUrl: https://github.com/louisdibiasi/rustcue/releases/tag/v0.7.0
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -33,7 +33,7 @@ NestedInstallerFiles:
     PortableCommandAlias: rustcue
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/louisdibiasi/rustcue/releases/download/v0.6.0/rustcue-v0.6.0-x86_64-pc-windows-msvc.zip
-    InstallerSha256: 4BC5599CF11EC6F0EE988E6A6977A909F5E19B7F608C6A3E15E2AA6D9643ECAE
+    InstallerUrl: https://github.com/louisdibiasi/rustcue/releases/download/v0.7.0/rustcue-v0.7.0-x86_64-pc-windows-msvc.zip
+    InstallerSha256: 8C03EDCC81CD854ADB41FE55FB42FC21F4E08BCB1EAACE4DBE2F64EE3679B757
 ManifestType: singleton
 ManifestVersion: 1.28.0
