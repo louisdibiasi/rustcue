@@ -187,6 +187,9 @@ pub(super) fn verify_audio_timing(
             )
         })
         .collect();
+    if has_scattered_jumps(&cues) {
+        return refuse("the proposed timing jumps every few cues");
+    }
     let speech = [reference_speech, audio.timespans()].map(|spans| timings_to_alg_timespans(spans, 1));
     let alternatives = boundary_alternatives([&speech[0], &speech[1]], &cues);
     let reason = review_audio(&speech[1], &cues)
@@ -195,6 +198,22 @@ pub(super) fn verify_audio_timing(
         reason,
         disputed: dispute_warnings(&cues, &alternatives, reason == Some(DIFFERENT_BOUNDARY)),
     }
+}
+
+/// Cuts and ad breaks leave long stretches with one offset. With little dialogue under music and
+/// effects, the fit can instead move every few cues to whatever sound is near.
+fn has_scattered_jumps(cues: &[(AlgTimeSpan, AlgTimeDelta)]) -> bool {
+    const MIN_JUMP_MS: i64 = 500;
+    const MIN_JUMPS: usize = 4;
+    const MIN_BLOCK_CUES: usize = 3;
+    let blocks: Vec<_> = cues
+        .chunk_by(|before, after| (after.1 - before.1).as_i64().abs() < MIN_JUMP_MS)
+        .map(<[_]>::len)
+        .collect();
+    blocks.len() > MIN_JUMPS
+        && blocks[1..blocks.len() - 1]
+            .iter()
+            .any(|&length| length < MIN_BLOCK_CUES)
 }
 
 /// Both detectors together support other cues around a jump better than the proposed ones.
@@ -423,6 +442,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_jumps_every_few_cues_count_as_scattered() {
+        let cues = |blocks: &[(usize, i64)]| -> Vec<_> {
+            let offsets = blocks.iter().flat_map(|&(length, offset)| vec![offset; length]);
+            offsets
+                .enumerate()
+                .map(|(index, offset)| {
+                    let start = index as i64 * 5000 + offset;
+                    (
+                        AlgTimeSpan::new(start.into(), (start + 1000).into()),
+                        AlgTimeDelta::from_i64(offset),
+                    )
+                })
+                .collect()
+        };
+        let scattered = [(2, 0), (3, 9000), (2, 20_000), (1, 25_000), (5, 31_000)];
+        assert!(has_scattered_jumps(&cues(&scattered)));
+        // A recording with several ad breaks, the last just before the end.
+        let ad_breaks = [(9, 0), (12, 30_000), (8, 61_000), (15, 90_000), (1, 120_000)];
+        assert!(!has_scattered_jumps(&cues(&ad_breaks)));
+        assert!(!has_scattered_jumps(&cues(&scattered[..4])));
+        let small_steps = scattered.map(|(length, offset)| (length, offset / 100));
+        assert!(!has_scattered_jumps(&cues(&small_steps)));
     }
 
     #[test]

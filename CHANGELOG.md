@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Audio references: place the cues around a cut better, refuse a fit if both speech detectors together prefer another cut, and name both possible places of an uncertain cue in a warning. Output can differ from 0.6.0 for audio references with timing jumps. See [the measurements](docs/accuracy.md).
+- Audio references: place the cues around a cut better, refuse a fit if both speech detectors together prefer another cut or if it jumps every few cues, and name both possible places of an uncertain cue in a warning. Output can differ from 0.6.0 for audio references with timing jumps. See [the measurements](docs/accuracy.md).
 
 ## 0.6.0
 

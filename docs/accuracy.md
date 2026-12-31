@@ -52,24 +52,25 @@ The tests above edit each video at one place. One place says little about cuts, 
 | Tuning and reserved readers together | 0.6.0 | Current |
 | --- | ---: | ---: |
 | Bad proposals | 780 | 644 |
-| Bad files written | 463 | 306 |
+| Bad files written | 463 | 287 |
 | Bad files written without any warning | 114 | 103 |
 | Good files written | 2,493 | 2,546 |
 | Good proposals refused | 143 | 226 |
 
-The bad files written fell from 291 to 189 for the tuning readers and from 172 to 117 for the reserved readers. 90 more cases are written correctly, and 37 that 0.6.0 wrote correctly are now refused or wrong. 14 cases that 0.6.0 refused or got right are now written with a bad cue. All 14 have a timing warning. No case that was right or warned about before became wrong without a warning. The 56 cases of the two benchmarks above have the same errors and write decisions as with 0.6.0.
+The bad files written fell from 291 to 172 for the tuning readers and from 172 to 115 for the reserved readers. 90 more cases are written correctly, and 37 that 0.6.0 wrote correctly are now refused or wrong. 11 cases that 0.6.0 refused or got right are now written with a bad cue. All 11 have a timing warning. No case that was right or warned about before became wrong without a warning. The 56 cases of the two benchmarks above have the same errors and write decisions as with 0.6.0.
 
 What changed for audio references with a timing jump:
 
 - When choosing between two offsets for a cue, half of its score now comes from where speech starts and ends, instead of a quarter. In dense dialogue, speech covers a cue almost anywhere.
 - A fit is refused if the two speech detectors together prefer other cues around a jump. The earlier check with one detector is unchanged.
-- A warning names both places for the cues at a jump, unless the audio clearly rules the other place out. It appeared for 193 of the 201 bad files written with a jump, and for 1,295 of the 2,488 good ones. The other place it names is not always the right one.
+- A fit with at least four jumps and only one or two cues between some of them is refused. Cuts and ad breaks leave longer stretches with one offset. In 144 further cases with up to five ad breaks per video this refused nothing that was right.
+- A warning names both places for the cues at a jump, unless the audio clearly rules the other place out. It appeared for 174 of the 182 bad files written with a jump, and for 1,295 of the 2,488 good ones. The other place it names is not always the right one.
 
 The English cut with the 7.14-second error is still written. Both detectors prefer the wrong place, so the audio cannot settle it. The new warning names both places: `uncertain cut: the cue at 00:02:04.580 could belong at 00:01:57.508 instead; check both places`.
 
 Shortening the detected speech by the detector's trailing hold time fixed that case and looked better on 24 cases, but not on this larger set: bad files written rose from 463 to 563, and the median error of the noisy cases grew. It is not used.
 
-These are still constructed narration videos. Films and TV were not tested.
+These are constructed narration videos. The only film checked is the first 588 seconds of *Sintel*, which has only 24 cues, much of it under music and effects. The same edits of six of its subtitle tracks gave 1,404 cases. Audio alignment found the right timing in none of them, before or after this change. 0.6.0 wrote 146 of the wrong results and the current version refuses all of them. The rule about jumps every few cues came from this film, so this does not show how it does on others. Use a subtitle reference for films with little dialogue.
 
 ## Reproduce the tuning run
 
